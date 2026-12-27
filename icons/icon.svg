@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Stylized calm stepping path / footprint dots & check-step arc -->
+  <circle cx="170" cy="330" r="34" fill="#FFFFFF" opacity="0.92"/>
+  <circle cx="256" cy="244" r="42" fill="#FFFFFF" opacity="0.96"/>
+  <circle cx="348" cy="156" r="52" fill="#F97316"/>
+  <path d="M348 128 L348 184 M320 156 L376 156" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
+</svg>

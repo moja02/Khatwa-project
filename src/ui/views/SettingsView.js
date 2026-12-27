@@ -1,0 +1,148 @@
+import { APP_VERSION, THEME_MODES } from '../../config/constants.js';
+import { i18n } from '../../i18n/index.js';
+import { ICONS } from '../icons.js';
+
+function formatBytes(bytes) {
+  if (typeof bytes !== 'number' || bytes < 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function renderSettingsView(container, state, handlers) {
+  const isDark = state.settings.theme === THEME_MODES.DARK;
+  const lastBackupText = state.settings.lastBackupAt
+    ? i18n.formatDateTimeIso(state.settings.lastBackupAt)
+    : i18n.t('settingsView.neverBackedUp');
+
+  const { supported, persisted, usageBytes } = state.storageStatus;
+  let storageBadgeClass = 'status-badge--warn';
+  let storageStatusText = i18n.t('settingsView.storageStandard');
+  if (!supported) {
+    storageBadgeClass = 'status-badge--neutral';
+    storageStatusText = i18n.t('settingsView.storageUnsupported');
+  } else if (persisted) {
+    storageBadgeClass = 'status-badge--ok';
+    storageStatusText = i18n.t('settingsView.storagePersistent');
+  }
+
+  const formattedUsage = formatBytes(usageBytes);
+
+  container.innerHTML = `
+    <div class="view-settings">
+      <section class="settings-card">
+        <h2 class="settings-card__title">${i18n.t('settingsView.appearanceTitle')}</h2>
+        <div class="settings-row">
+          <div class="settings-row__info">
+            <span class="settings-row__icon">${isDark ? ICONS.moon : ICONS.sun}</span>
+            <div>
+              <div class="settings-row__label">${i18n.t('settingsView.darkMode')}</div>
+              <div class="settings-row__desc">${i18n.t('settingsView.darkModeDesc')}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked="${isDark ? 'true' : 'false'}"
+            aria-label="${i18n.t('settingsView.darkMode')}"
+            class="switch ${isDark ? 'is-on' : ''}"
+            id="theme-switch-btn"
+          >
+            <span class="switch__thumb"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <h2 class="settings-card__title">${i18n.t('settingsView.dataTitle')}</h2>
+        <p class="settings-meta">
+          ${i18n.t('settingsView.lastBackupLabel')} <strong>${lastBackupText}</strong>
+        </p>
+        <div class="settings-actions-stack">
+          <button type="button" class="settings-action-btn" id="export-backup-btn">
+            <span class="settings-action-btn__icon">${ICONS.download}</span>
+            <span class="settings-action-btn__text">
+              <strong>${i18n.t('settingsView.exportBtn')}</strong>
+              <small>${i18n.t('settingsView.exportDesc')}</small>
+            </span>
+          </button>
+
+          <label class="settings-action-btn" for="import-backup-input">
+            <span class="settings-action-btn__icon">${ICONS.upload}</span>
+            <span class="settings-action-btn__text">
+              <strong>${i18n.t('settingsView.importBtn')}</strong>
+              <small>${i18n.t('settingsView.importDesc')}</small>
+            </span>
+            <input
+              type="file"
+              id="import-backup-input"
+              accept=".json,application/json"
+              hidden
+            />
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <h2 class="settings-card__title">${i18n.t('settingsView.storageTitle')}</h2>
+        <div class="storage-status-box ${storageBadgeClass}">
+          <span class="storage-status-box__icon">${ICONS.shield}</span>
+          <span>${storageStatusText}</span>
+        </div>
+        <div class="storage-metrics">
+          <div class="storage-metric">
+            <span>${i18n.t('settingsView.eventsCountLabel')}</span>
+            <strong>${state.events.length}</strong>
+          </div>
+          ${
+            formattedUsage
+              ? `<div class="storage-metric">
+                   <span>${i18n.t('settingsView.usageLabel')}</span>
+                   <strong dir="ltr">${formattedUsage}</strong>
+                 </div>`
+              : ''
+          }
+        </div>
+        ${
+          supported && !persisted
+            ? `<button type="button" class="btn btn--primary btn--full" id="request-persist-btn">
+                 ${i18n.t('settingsView.requestPersistBtn')}
+               </button>`
+            : ''
+        }
+      </section>
+
+      <section class="settings-card">
+        <h2 class="settings-card__title">${i18n.t('settingsView.installTitle')}</h2>
+        ${
+          state.installPromptEvent
+            ? `<button type="button" class="btn btn--accent btn--full" id="install-pwa-btn">
+                 ${ICONS.smartphone}
+                 <span>${i18n.t('settingsView.installBtn')}</span>
+               </button>`
+            : ''
+        }
+        <p class="settings-meta">${i18n.t('settingsView.installHint')}</p>
+      </section>
+
+      <section class="settings-card settings-card--subtle">
+        <h2 class="settings-card__title">${i18n.t('settingsView.aboutTitle')}</h2>
+        <p class="settings-meta">${i18n.t('settingsView.aboutDesc', { version: APP_VERSION })}</p>
+      </section>
+    </div>
+  `;
+
+  container.querySelector('#theme-switch-btn')?.addEventListener('click', handlers.onToggleTheme);
+  container.querySelector('#export-backup-btn')?.addEventListener('click', handlers.onExportBackup);
+  container.querySelector('#request-persist-btn')?.addEventListener('click', handlers.onRequestPersist);
+  container.querySelector('#install-pwa-btn')?.addEventListener('click', handlers.onInstallPwa);
+
+  const importInput = container.querySelector('#import-backup-input');
+  importInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await handlers.onImportBackup(file);
+      importInput.value = '';
+    }
+  });
+}

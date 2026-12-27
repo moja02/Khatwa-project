@@ -1,0 +1,289 @@
+import { EXPENSE_CATEGORY, MAX_QUICK_SUGGESTIONS } from '../config/constants.js';
+import { createEvent } from '../domain/event.js';
+import {
+  getHourFromTime,
+  getMonthGrid,
+  getWeekDays,
+} from '../utils/dateUtils.js';
+import { LocalOnlySyncService } from './syncPort.js';
+
+function normalizeSearchText(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '');
+}
+
+function sumExpenses(events) {
+  let total = 0;
+  for (const evt of events) {
+    if (evt.category === EXPENSE_CATEGORY && typeof evt.amount === 'number' && Number.isFinite(evt.amount)) {
+      total += evt.amount;
+    }
+  }
+  return Math.round(total * 100) / 100;
+}
+
+function sortEventsChronologically(events) {
+  return [...events].sort((a, b) => {
+    if (a.dateKey !== b.dateKey) return a.dateKey < b.dateKey ? -1 : 1;
+    if (a.time !== b.time) return a.time < b.time ? -1 : 1;
+    return a.createdAt < b.createdAt ? -1 : 1;
+  });
+}
+
+function getHeatmapLevel(count) {
+  if (count <= 0) return 0;
+  if (count <= 2) return 1;
+  if (count <= 4) return 2;
+  return 3;
+}
+
+export class EventService {
+  constructor(storage, syncService = new LocalOnlySyncService()) {
+    this.storage = storage;
+    this.syncService = syncService;
+  }
+
+  async getAllEvents() {
+    const events = await this.storage.getAllEvents();
+    return sortEventsChronologically(events);
+  }
+
+  filterEvents(events, { search = '', category = 'all' } = {}) {
+    const query = normalizeSearchText(search);
+    return events.filter((evt) => {
+      if (category && category !== 'all' && evt.category !== category) {
+        return false;
+      }
+      if (query && !normalizeSearchText(evt.title).includes(query)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  async addEvent(input) {
+    const event = createEvent(input);
+    await this.storage.putEvent(event);
+    await this.syncService.markDirty(event.id);
+    return event;
+  }
+
+  async updateEvent(id, patch) {
+    const existing = await this.storage.getEvent(id);
+    if (!existing) {
+      throw new Error(`Event not found: ${id}`);
+    }
+    const updated = createEvent({
+      ...existing,
+      ...patch,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      updatedAt: new Date().toISOString(),
+      version: (existing.version || 1) + 1,
+    });
+    await this.storage.putEvent(updated);
+    await this.syncService.markDirty(updated.id);
+    return updated;
+  }
+
+  async toggleImportant(id) {
+    const existing = await this.storage.getEvent(id);
+    if (!existing) {
+      throw new Error(`Event not found: ${id}`);
+    }
+    return this.updateEvent(id, { isImportant: !existing.isImportant });
+  }
+
+  async deleteEvent(id) {
+    const existing = await this.storage.getEvent(id);
+    if (!existing) return null;
+    await this.storage.deleteEvent(id);
+    await this.syncService.markDeleted(id);
+    return existing;
+  }
+
+  async restoreEvent(snapshot) {
+    if (!snapshot || !snapshot.id) {
+      throw new Error('Invalid event snapshot for restore');
+    }
+    const restored = createEvent({
+      ...snapshot,
+      updatedAt: new Date().toISOString(),
+    });
+    await this.storage.putEvent(restored);
+    await this.syncService.markDirty(restored.id);
+    return restored;
+  }
+
+  /**
+   * Returns most frequent event titles across history for 1-tap quick fill.
+   */
+  getFrequentTitles(events, limit = MAX_QUICK_SUGGESTIONS) {
+    const counts = new Map();
+    for (const evt of events) {
+      const title = evt.title.trim();
+      if (!title) continue;
+      const prev = counts.get(title) || { title, count: 0, lastTs: 0 };
+      prev.count += 1;
+      prev.lastTs = Math.max(prev.lastTs, evt.timestamp || 0);
+      counts.set(title, prev);
+    }
+
+    return Array.from(counts.values())
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return b.lastTs - a.lastTs;
+      })
+      .slice(0, limit)
+      .map((item) => item.title);
+  }
+
+  buildDaySummary(allEvents, dateKey, filters = {}) {
+    const filtered = this.filterEvents(allEvents, filters);
+    const dayEvents = sortEventsChronologically(
+      filtered.filter((evt) => evt.dateKey === dateKey)
+    );
+
+    const importantEvents = dayEvents.filter((evt) => evt.isImportant);
+
+    const hourMap = new Map();
+    for (const evt of dayEvents) {
+      const hour = getHourFromTime(evt.time);
+      if (!hourMap.has(hour)) hourMap.set(hour, []);
+      hourMap.get(hour).push(evt);
+    }
+
+    const timelineHours = Array.from(hourMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([hour, events]) => ({ hour, events }));
+
+    return {
+      dateKey,
+      events: dayEvents,
+      importantEvents,
+      timelineHours,
+      totalCount: dayEvents.length,
+      expenseTotal: sumExpenses(dayEvents),
+    };
+  }
+
+  buildWeekSummary(allEvents, weekStartKey, filters = {}) {
+    const filtered = this.filterEvents(allEvents, filters);
+    const daysKeys = getWeekDays(weekStartKey);
+    const byDate = new Map(daysKeys.map((k) => [k, []]));
+
+    for (const evt of filtered) {
+      if (byDate.has(evt.dateKey)) {
+        byDate.get(evt.dateKey).push(evt);
+      }
+    }
+
+    let totalCount = 0;
+    let expenseTotal = 0;
+
+    const days = daysKeys.map((dateKey) => {
+      const dayEvents = sortEventsChronologically(byDate.get(dateKey) || []);
+      const importantList = dayEvents.filter((e) => e.isImportant);
+      const topEvent = importantList[0] || dayEvents[0] || null;
+      const dayExpenses = sumExpenses(dayEvents);
+      totalCount += dayEvents.length;
+      expenseTotal += dayExpenses;
+
+      return {
+        dateKey,
+        count: dayEvents.length,
+        hasImportant: importantList.length > 0,
+        topEvent,
+        expenseTotal: dayExpenses,
+      };
+    });
+
+    return {
+      weekStartKey,
+      weekEndKey: daysKeys[6],
+      days,
+      totalCount,
+      expenseTotal: Math.round(expenseTotal * 100) / 100,
+    };
+  }
+
+  buildMonthSummary(allEvents, year, monthIndex, filters = {}) {
+    const filtered = this.filterEvents(allEvents, filters);
+    const grid = getMonthGrid(year, monthIndex);
+
+    const byDate = new Map();
+    for (const evt of filtered) {
+      if (!byDate.has(evt.dateKey)) byDate.set(evt.dateKey, []);
+      byDate.get(evt.dateKey).push(evt);
+    }
+
+    let monthTotalCount = 0;
+    let monthExpenseTotal = 0;
+
+    const weeks = grid.map((weekCells, idx) => {
+      let weekCount = 0;
+      let weekImportant = 0;
+      let weekExpenses = 0;
+      const catCounts = new Map();
+      const inMonthDays = [];
+
+      const days = weekCells.map((cell) => {
+        const dayEvents = byDate.get(cell.dateKey) || [];
+        const count = dayEvents.length;
+        const hasImportant = dayEvents.some((e) => e.isImportant);
+
+        if (cell.inCurrentMonth) {
+          inMonthDays.push(cell.dateKey);
+          weekCount += count;
+          weekImportant += dayEvents.filter((e) => e.isImportant).length;
+          weekExpenses += sumExpenses(dayEvents);
+          for (const evt of dayEvents) {
+            catCounts.set(evt.category, (catCounts.get(evt.category) || 0) + 1);
+          }
+        }
+
+        return {
+          ...cell,
+          count,
+          level: getHeatmapLevel(count),
+          hasImportant,
+        };
+      });
+
+      let topCategory = null;
+      let topCatCount = 0;
+      for (const [cat, c] of catCounts.entries()) {
+        if (c > topCatCount) {
+          topCatCount = c;
+          topCategory = cat;
+        }
+      }
+
+      monthTotalCount += weekCount;
+      monthExpenseTotal += weekExpenses;
+
+      return {
+        weekNumber: idx + 1,
+        startKey: inMonthDays[0] || weekCells[0].dateKey,
+        endKey: inMonthDays[inMonthDays.length - 1] || weekCells[6].dateKey,
+        days,
+        totalCount: weekCount,
+        importantCount: weekImportant,
+        topCategory,
+        expenseTotal: Math.round(weekExpenses * 100) / 100,
+      };
+    });
+
+    return {
+      year,
+      monthIndex,
+      weeks,
+      totalCount: monthTotalCount,
+      expenseTotal: Math.round(monthExpenseTotal * 100) / 100,
+    };
+  }
+}

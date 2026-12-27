@@ -1,0 +1,355 @@
+import { THEME_MODES, VIEWS } from './config/constants.js';
+import { i18n } from './i18n/index.js';
+import { EventService } from './services/eventService.js';
+import { SettingsService } from './services/settingsService.js';
+import {
+  createBackupPayload,
+  mergeBackupIntoStorage,
+  parseAndValidateBackup,
+} from './storage/backupService.js';
+import {
+  getStorageStatus,
+  IndexedDbStorage,
+  requestPersistentStorage,
+} from './storage/indexedDbStorage.js';
+import { renderBottomNav } from './ui/components/BottomNav.js';
+import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
+import { createEventSheet } from './ui/components/EventSheet.js';
+import { renderHeader } from './ui/components/Header.js';
+import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
+import { createToastManager } from './ui/components/Toast.js';
+import { ICONS } from './ui/icons.js';
+import { createAppStore } from './ui/state.js';
+import { renderDayView } from './ui/views/DayView.js';
+import { renderMonthView } from './ui/views/MonthView.js';
+import { renderSettingsView } from './ui/views/SettingsView.js';
+import { renderWeekView } from './ui/views/WeekView.js';
+import {
+  addDays,
+  addMonths,
+  getTodayKey,
+  getWeekStartKey,
+  parseLocalDateKey,
+} from './utils/dateUtils.js';
+
+function applyThemeToDocument(theme) {
+  const isDark = theme === THEME_MODES.DARK;
+  document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', isDark ? '#0F172A' : '#14B8A6');
+  }
+}
+
+function downloadJsonFile(filename, dataObj) {
+  const blob = new Blob([JSON.stringify(dataObj, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('./sw.js');
+    } catch {
+      // SW registration may fail on insecure origins during local testing; app still works.
+    }
+  }
+}
+
+async function bootstrap() {
+  const storage = new IndexedDbStorage();
+  await storage.init();
+
+  const settingsService = new SettingsService(storage);
+  const eventService = new EventService(storage);
+  const store = createAppStore();
+
+  const headerEl = document.getElementById('app-header');
+  const searchBarEl = document.getElementById('search-filter-bar');
+  const mainEl = document.getElementById('app-main');
+  const bottomNavEl = document.getElementById('bottom-nav');
+  const fabBtn = document.getElementById('fab-add-btn');
+  const sheetRoot = document.getElementById('sheet-root');
+  const confirmRoot = document.getElementById('confirm-root');
+  const toastRoot = document.getElementById('toast-root');
+
+  fabBtn.innerHTML = ICONS.plus;
+  fabBtn.setAttribute('aria-label', i18n.t('fab.addEvent'));
+
+  const toast = createToastManager(toastRoot);
+  const confirmDialog = createConfirmDialog(confirmRoot);
+
+  async function refreshEventsAndStorage() {
+    const [events, storageStatus] = await Promise.all([
+      eventService.getAllEvents(),
+      getStorageStatus(),
+    ]);
+    const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
+    store.setState({ events, storageStatus, showBackupReminder });
+  }
+
+  async function handleExportBackup() {
+    try {
+      const events = await eventService.getAllEvents();
+      const payload = createBackupPayload(events, settingsService.getSettings());
+      const filename = `khatwa-backup-${getTodayKey()}.json`;
+      downloadJsonFile(filename, payload);
+
+      await settingsService.recordBackupExported();
+      store.setState({
+        settings: settingsService.getSettings(),
+        showBackupReminder: false,
+      });
+      toast.show({ message: i18n.t('toast.exported'), type: 'success' });
+    } catch {
+      toast.show({ message: i18n.t('toast.errorGeneric'), type: 'error' });
+    }
+  }
+
+  async function handleImportBackup(file) {
+    try {
+      const text = await file.text();
+      const validated = parseAndValidateBackup(text);
+      const result = await mergeBackupIntoStorage(storage, validated);
+      await refreshEventsAndStorage();
+      toast.show({
+        message: i18n.t('toast.imported', {
+          added: result.addedCount,
+          skipped: result.skippedCount,
+        }),
+        type: 'success',
+        durationMs: 5000,
+      });
+    } catch {
+      toast.show({ message: i18n.t('toast.importInvalid'), type: 'error', durationMs: 5000 });
+    }
+  }
+
+  async function handleRequestDelete(eventId) {
+    const target = store.getState().events.find((e) => e.id === eventId);
+    if (!target) return false;
+
+    const confirmed = await confirmDialog.ask({
+      title: i18n.t('confirm.deleteTitle'),
+      message: i18n.t('confirm.deleteMessage', { title: target.title }),
+      confirmText: i18n.t('confirm.confirmDelete'),
+      cancelText: i18n.t('confirm.cancel'),
+      danger: true,
+    });
+
+    if (!confirmed) return false;
+
+    const deletedSnapshot = await eventService.deleteEvent(eventId);
+    await refreshEventsAndStorage();
+
+    if (deletedSnapshot) {
+      toast.show({
+        message: i18n.t('toast.deleted'),
+        type: 'info',
+        actionLabel: i18n.t('toast.undo'),
+        onAction: async () => {
+          await eventService.restoreEvent(deletedSnapshot);
+          await refreshEventsAndStorage();
+          toast.show({ message: i18n.t('toast.restored'), type: 'success' });
+        },
+      });
+    }
+    return true;
+  }
+
+  const eventSheet = createEventSheet(sheetRoot, {
+    onSubmit: async ({ mode, id, payload }) => {
+      try {
+        if (mode === 'edit' && id) {
+          await eventService.updateEvent(id, payload);
+          await refreshEventsAndStorage();
+          toast.show({ message: i18n.t('toast.updated'), type: 'success' });
+        } else {
+          await eventService.addEvent(payload);
+          await refreshEventsAndStorage();
+          toast.show({ message: i18n.t('toast.saved'), type: 'success' });
+        }
+      } catch {
+        toast.show({ message: i18n.t('toast.errorGeneric'), type: 'error' });
+      }
+    },
+    onRequestDelete: handleRequestDelete,
+  });
+
+  function openAddSheet(explicitDateKey = null) {
+    const state = store.getState();
+    const defaultDateKey =
+      explicitDateKey ||
+      (state.activeView === VIEWS.DAY ? state.selectedDateKey : getTodayKey());
+    const frequentTitles = eventService.getFrequentTitles(state.events);
+    eventSheet.open({
+      mode: 'add',
+      defaultDateKey,
+      frequentTitles,
+    });
+  }
+
+  function openEditSheet(eventId) {
+    const target = store.getState().events.find((e) => e.id === eventId);
+    if (!target) return;
+    eventSheet.open({ mode: 'edit', event: target });
+  }
+
+  function openDayDetails(dateKey) {
+    const parsed = parseLocalDateKey(dateKey);
+    store.setState({
+      activeView: VIEWS.DAY,
+      selectedDateKey: dateKey,
+      weekStartKey: getWeekStartKey(dateKey),
+      monthCursor: { year: parsed.getFullYear(), monthIndex: parsed.getMonth() },
+    });
+  }
+
+  const searchBar = createSearchFilterBar(searchBarEl, {
+    onSearchChange: (search) => store.setState({ search }),
+    onCategoryChange: (categoryFilter) => store.setState({ categoryFilter }),
+  });
+
+  function renderApp(state) {
+    renderHeader(headerEl, state, {
+      onExportBackup: handleExportBackup,
+      onDismissBackupReminder: async () => {
+        await settingsService.snoozeBackupReminder();
+        store.setState({
+          settings: settingsService.getSettings(),
+          showBackupReminder: false,
+        });
+      },
+    });
+
+    searchBar.update(state);
+
+    fabBtn.hidden = state.activeView === VIEWS.SETTINGS;
+
+    switch (state.activeView) {
+      case VIEWS.DAY:
+        renderDayView(mainEl, state, eventService, {
+          onShiftDay: (delta) =>
+            store.setState({ selectedDateKey: addDays(state.selectedDateKey, delta) }),
+          onSelectDay: (dateKey) => store.setState({ selectedDateKey: dateKey }),
+          onOpenAdd: (dateKey) => openAddSheet(dateKey),
+          onOpenEdit: openEditSheet,
+          onToggleStar: async (id) => {
+            await eventService.toggleImportant(id);
+            await refreshEventsAndStorage();
+          },
+          onRequestDelete: handleRequestDelete,
+        });
+        break;
+
+      case VIEWS.WEEK:
+        renderWeekView(mainEl, state, eventService, {
+          onShiftWeek: (deltaWeeks) =>
+            store.setState({ weekStartKey: addDays(state.weekStartKey, deltaWeeks * 7) }),
+          onResetWeek: () =>
+            store.setState({ weekStartKey: getWeekStartKey(getTodayKey()) }),
+          onOpenDay: openDayDetails,
+        });
+        break;
+
+      case VIEWS.MONTH:
+        renderMonthView(mainEl, state, eventService, {
+          onShiftMonth: (deltaMonths) =>
+            store.setState({
+              monthCursor: addMonths(
+                state.monthCursor.year,
+                state.monthCursor.monthIndex,
+                deltaMonths
+              ),
+            }),
+          onResetMonth: () => {
+            const d = parseLocalDateKey(getTodayKey());
+            store.setState({
+              monthCursor: { year: d.getFullYear(), monthIndex: d.getMonth() },
+            });
+          },
+          onOpenDay: openDayDetails,
+        });
+        break;
+
+      case VIEWS.SETTINGS:
+        renderSettingsView(mainEl, state, {
+          onToggleTheme: async () => {
+            const nextTheme = await settingsService.toggleTheme();
+            applyThemeToDocument(nextTheme);
+            store.setState({ settings: settingsService.getSettings() });
+          },
+          onExportBackup: handleExportBackup,
+          onImportBackup: handleImportBackup,
+          onRequestPersist: async () => {
+            const res = await requestPersistentStorage();
+            const storageStatus = await getStorageStatus();
+            store.setState({ storageStatus });
+            toast.show({
+              message: res.persisted ? i18n.t('toast.persistGranted') : i18n.t('toast.persistDenied'),
+              type: res.persisted ? 'success' : 'info',
+              durationMs: 4500,
+            });
+          },
+          onInstallPwa: async () => {
+            const promptEvt = store.getState().installPromptEvent;
+            if (!promptEvt) return;
+            promptEvt.prompt();
+            await promptEvt.userChoice;
+            store.setState({ installPromptEvent: null });
+          },
+        });
+        break;
+    }
+
+    renderBottomNav(bottomNavEl, state.activeView, (view) => {
+      store.setState({ activeView: view });
+    });
+  }
+
+  store.subscribe(renderApp);
+
+  fabBtn.addEventListener('click', () => openAddSheet());
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    store.setState({ installPromptEvent: e });
+  });
+
+  window.addEventListener('appinstalled', () => {
+    store.setState({ installPromptEvent: null });
+  });
+
+  // Load initial settings, request persistent storage, and fetch events
+  const loadedSettings = await settingsService.load();
+  i18n.setLocale(loadedSettings.locale);
+  document.documentElement.lang = i18n.getLocale();
+  document.documentElement.dir = i18n.getDirection();
+  applyThemeToDocument(loadedSettings.theme);
+
+  await requestPersistentStorage();
+  const [events, storageStatus] = await Promise.all([
+    eventService.getAllEvents(),
+    getStorageStatus(),
+  ]);
+
+  store.setState({
+    settings: loadedSettings,
+    events,
+    storageStatus,
+    showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
+  });
+
+  registerServiceWorker();
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to bootstrap Khatwa:', err);
+});
