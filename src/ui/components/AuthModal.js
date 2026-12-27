@@ -11,6 +11,9 @@ export function createAuthModal(container, syncService, handlers) {
     if (msg.includes('network_or_sdk_unavailable') || msg.includes('fetch')) {
       return i18n.t('auth.errorOffline');
     }
+    if (msg.includes('provider is not enabled') || msg.includes('unsupported provider')) {
+      return i18n.t('auth.errorGoogleNotEnabled');
+    }
     if (msg.includes('invalid login credentials')) {
       return i18n.t('auth.errorInvalidCreds');
     }
@@ -60,6 +63,13 @@ export function createAuthModal(container, syncService, handlers) {
               ${ICONS.close}
             </button>
           </div>
+
+          <button type="button" id="auth-google-btn" class="btn btn--google btn--full">
+            <span class="btn-google__icon">${ICONS.google}</span>
+            <span>${i18n.t('auth.continueWithGoogle')}</span>
+          </button>
+
+          <div class="auth-divider"><span>${i18n.t('auth.orDivider')}</span></div>
 
           <div class="auth-tabs" role="tablist">
             <button type="button" class="auth-tab ${activeMode === 'signin' ? 'is-active' : ''}" data-mode="signin">
@@ -119,13 +129,12 @@ export function createAuthModal(container, syncService, handlers) {
 
     const backdrop = container.querySelector('.modal-backdrop');
     const closeBtn = container.querySelector('#auth-close-btn');
+    const googleBtn = container.querySelector('#auth-google-btn');
     const form = container.querySelector('#auth-form');
     const emailInput = container.querySelector('#auth-email-input');
     const passwordInput = container.querySelector('#auth-password-input');
     const errorEl = container.querySelector('#auth-error-msg');
     const submitBtn = container.querySelector('#auth-submit-btn');
-
-    emailInput.focus();
 
     container.querySelectorAll('.auth-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
@@ -144,6 +153,18 @@ export function createAuthModal(container, syncService, handlers) {
       errorEl.textContent = msg;
       errorEl.hidden = false;
     };
+
+    googleBtn.addEventListener('click', async () => {
+      errorEl.hidden = true;
+      googleBtn.disabled = true;
+      const redirectTo = `${window.location.origin}${window.location.pathname}`;
+      try {
+        await syncService.signInWithGoogle(redirectTo);
+      } catch (err) {
+        showError(mapAuthError(err));
+        googleBtn.disabled = false;
+      }
+    });
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

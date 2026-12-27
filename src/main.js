@@ -340,6 +340,19 @@ async function bootstrap() {
 
       case VIEWS.SETTINGS:
         renderSettingsView(mainEl, state, {
+          onGoogleSignIn: async () => {
+            try {
+              const redirectTo = `${window.location.origin}${window.location.pathname}`;
+              await syncService.signInWithGoogle(redirectTo);
+            } catch (err) {
+              const msg = String(err?.message || '').toLowerCase();
+              if (msg.includes('provider is not enabled')) {
+                toast.show({ message: i18n.t('auth.errorGoogleNotEnabled'), type: 'error', durationMs: 5500 });
+              } else {
+                toast.show({ message: i18n.t('auth.errorOffline'), type: 'error' });
+              }
+            }
+          },
           onOpenAuth: () => authModal.open('signin'),
           onSyncNow: () => runProtectedSync({ showToastOnSuccess: true }),
           onSignOut: async () => {

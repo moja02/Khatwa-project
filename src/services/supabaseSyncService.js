@@ -143,6 +143,18 @@ export class SupabaseSyncService extends SyncPort {
     if (error) throw error;
   }
 
+  async signInWithGoogle(redirectTo) {
+    const client = await this.clientProvider();
+    if (!client) throw new Error('NETWORK_OR_SDK_UNAVAILABLE');
+
+    const { data, error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: redirectTo ? { redirectTo } : undefined,
+    });
+    if (error) throw error;
+    return data;
+  }
+
   async signOut() {
     const client = await this.clientProvider();
     if (client) {

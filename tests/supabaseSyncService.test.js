@@ -9,11 +9,16 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [] } = {}
   const remoteRows = new Map(initialRemoteRows.map((r) => [r.id, { ...r }]));
   let currentClaims = claims;
   let lastUpserted = [];
+  let lastOAuthCall = null;
 
   const client = {
     auth: {
       async getClaims() {
         return { data: currentClaims ? { claims: currentClaims } : { claims: null }, error: null };
+      },
+      async signInWithOAuth(args) {
+        lastOAuthCall = args;
+        return { data: { provider: args.provider, url: 'https://accounts.google.com/o/oauth2/auth' }, error: null };
       },
       onAuthStateChange() {
         return { data: { subscription: { unsubscribe() {} } } };
@@ -66,6 +71,9 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [] } = {}
     },
     _getLastUpserted() {
       return lastUpserted;
+    },
+    _getLastOAuthCall() {
+      return lastOAuthCall;
     },
   };
 
@@ -177,5 +185,17 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     const remoteDeletedRow = mockClient._getRemoteRows().find((r) => r.id === deletedLocalId);
     assert.ok(remoteDeletedRow.deleted_at);
     assert.equal(await storage.getEvent(deletedLocalId), null);
+  });
+
+  it('initiates Google OAuth sign-in with redirectTo', async () => {
+    const storage = new MemoryStorage();
+    const mockClient = createMockSupabaseClient();
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+
+    await syncService.signInWithGoogle('https://moja02.github.io/Khatwa-project/');
+    assert.deepEqual(mockClient._getLastOAuthCall(), {
+      provider: 'google',
+      options: { redirectTo: 'https://moja02.github.io/Khatwa-project/' },
+    });
   });
 });

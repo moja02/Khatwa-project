@@ -59,10 +59,16 @@ export function renderSettingsView(container, state, handlers) {
     `
     : `
       <p class="settings-meta">${i18n.t('auth.localModeDesc')}</p>
-      <button type="button" class="btn btn--primary btn--full" id="open-auth-btn">
-        ${ICONS.user}
-        <span>${i18n.t('auth.openAuthBtn')}</span>
-      </button>
+      <div class="settings-actions-stack">
+        <button type="button" class="btn btn--google btn--full" id="settings-google-btn">
+          <span class="btn-google__icon">${ICONS.google}</span>
+          <span>${i18n.t('auth.continueWithGoogle')}</span>
+        </button>
+        <button type="button" class="btn btn--ghost btn--full" id="open-auth-btn">
+          ${ICONS.user}
+          <span>${i18n.t('auth.openAuthBtn')}</span>
+        </button>
+      </div>
     `;
 
   container.innerHTML = `
@@ -174,6 +180,7 @@ export function renderSettingsView(container, state, handlers) {
     </div>
   `;
 
+  container.querySelector('#settings-google-btn')?.addEventListener('click', handlers.onGoogleSignIn);
   container.querySelector('#open-auth-btn')?.addEventListener('click', handlers.onOpenAuth);
   container.querySelector('#sync-now-btn')?.addEventListener('click', handlers.onSyncNow);
   container.querySelector('#sign-out-btn')?.addEventListener('click', handlers.onSignOut);
