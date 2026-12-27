@@ -49,12 +49,13 @@ export class EventService {
 
   async getAllEvents() {
     const events = await this.storage.getAllEvents();
-    return sortEventsChronologically(events);
+    return sortEventsChronologically(events.filter((e) => !e.deletedAt));
   }
 
   filterEvents(events, { search = '', category = 'all' } = {}) {
     const query = normalizeSearchText(search);
     return events.filter((evt) => {
+      if (evt.deletedAt) return false;
       if (category && category !== 'all' && evt.category !== category) {
         return false;
       }
@@ -66,7 +67,13 @@ export class EventService {
   }
 
   async addEvent(input) {
-    const event = createEvent(input);
+    const auth = await this.syncService.getAuthStatus().catch(() => ({ userId: null }));
+    const event = createEvent({
+      ...input,
+      userId: input?.userId ?? auth.userId ?? null,
+      syncStatus: 'pending',
+      deletedAt: null,
+    });
     await this.storage.putEvent(event);
     await this.syncService.markDirty(event.id);
     return event;
@@ -83,6 +90,8 @@ export class EventService {
       id: existing.id,
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
+      deletedAt: patch.deletedAt !== undefined ? patch.deletedAt : existing.deletedAt,
+      syncStatus: 'pending',
       version: (existing.version || 1) + 1,
     });
     await this.storage.putEvent(updated);
@@ -101,8 +110,20 @@ export class EventService {
   async deleteEvent(id) {
     const existing = await this.storage.getEvent(id);
     if (!existing) return null;
-    await this.storage.deleteEvent(id);
-    await this.syncService.markDeleted(id);
+
+    if (existing.syncStatus === 'synced' || existing.userId) {
+      const tombstone = {
+        ...existing,
+        deletedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        syncStatus: 'deleted',
+        version: (existing.version || 1) + 1,
+      };
+      await this.storage.putEvent(tombstone);
+      await this.syncService.markDeleted(id);
+    } else {
+      await this.storage.deleteEvent(id);
+    }
     return existing;
   }
 
@@ -112,7 +133,10 @@ export class EventService {
     }
     const restored = createEvent({
       ...snapshot,
+      deletedAt: null,
+      syncStatus: 'pending',
       updatedAt: new Date().toISOString(),
+      version: (snapshot.version || 1) + 1,
     });
     await this.storage.putEvent(restored);
     await this.syncService.markDirty(restored.id);
@@ -125,6 +149,7 @@ export class EventService {
   getFrequentTitles(events, limit = MAX_QUICK_SUGGESTIONS) {
     const counts = new Map();
     for (const evt of events) {
+      if (evt.deletedAt) continue;
       const title = evt.title.trim();
       if (!title) continue;
       const prev = counts.get(title) || { title, count: 0, lastTs: 0 };

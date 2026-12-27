@@ -1,6 +1,6 @@
 import { APP_VERSION, THEME_MODES } from '../../config/constants.js';
 import { i18n } from '../../i18n/index.js';
-import { ICONS } from '../icons.js';
+import { escapeHtml, ICONS } from '../icons.js';
 
 function formatBytes(bytes) {
   if (typeof bytes !== 'number' || bytes < 0) return null;
@@ -28,8 +28,50 @@ export function renderSettingsView(container, state, handlers) {
 
   const formattedUsage = formatBytes(usageBytes);
 
+  const isAuthenticated = Boolean(state.authStatus?.authenticated);
+  const isSyncing = state.syncState === 'syncing';
+  const pendingCount = state.events.filter(
+    (e) => e.syncStatus === 'pending' || e.syncStatus === 'local'
+  ).length;
+
+  const accountSectionHtml = isAuthenticated
+    ? `
+      <div class="storage-status-box status-badge--ok">
+        <span class="storage-status-box__icon">${ICONS.cloud}</span>
+        <span>${i18n.t('auth.signedInAs')} <strong dir="ltr">${escapeHtml(state.authStatus.email || '')}</strong></span>
+      </div>
+      <div class="storage-metrics">
+        <div class="storage-metric">
+          <span>${i18n.t('auth.pendingSyncCount')}</span>
+          <strong>${pendingCount}</strong>
+        </div>
+      </div>
+      <div class="settings-row-buttons">
+        <button type="button" class="btn btn--primary" id="sync-now-btn" ${isSyncing ? 'disabled' : ''}>
+          ${ICONS.refresh}
+          <span>${isSyncing ? i18n.t('auth.cloudBadgeSyncing') : i18n.t('auth.syncNowBtn')}</span>
+        </button>
+        <button type="button" class="btn btn--ghost" id="sign-out-btn">
+          ${ICONS.logout}
+          <span>${i18n.t('auth.signOutBtn')}</span>
+        </button>
+      </div>
+    `
+    : `
+      <p class="settings-meta">${i18n.t('auth.localModeDesc')}</p>
+      <button type="button" class="btn btn--primary btn--full" id="open-auth-btn">
+        ${ICONS.user}
+        <span>${i18n.t('auth.openAuthBtn')}</span>
+      </button>
+    `;
+
   container.innerHTML = `
     <div class="view-settings">
+      <section class="settings-card">
+        <h2 class="settings-card__title">${i18n.t('auth.accountSectionTitle')}</h2>
+        ${accountSectionHtml}
+      </section>
+
       <section class="settings-card">
         <h2 class="settings-card__title">${i18n.t('settingsView.appearanceTitle')}</h2>
         <div class="settings-row">
@@ -132,6 +174,9 @@ export function renderSettingsView(container, state, handlers) {
     </div>
   `;
 
+  container.querySelector('#open-auth-btn')?.addEventListener('click', handlers.onOpenAuth);
+  container.querySelector('#sync-now-btn')?.addEventListener('click', handlers.onSyncNow);
+  container.querySelector('#sign-out-btn')?.addEventListener('click', handlers.onSignOut);
   container.querySelector('#theme-switch-btn')?.addEventListener('click', handlers.onToggleTheme);
   container.querySelector('#export-backup-btn')?.addEventListener('click', handlers.onExportBackup);
   container.querySelector('#request-persist-btn')?.addEventListener('click', handlers.onRequestPersist);

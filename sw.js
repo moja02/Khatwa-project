@@ -1,5 +1,6 @@
-const CACHE_NAME = 'khatwa-shell-v1';
+const CACHE_NAME = 'khatwa-shell-v2';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
+const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 
 const PRECACHE_URLS = [
   './',
@@ -15,6 +16,7 @@ const PRECACHE_URLS = [
   './styles/views.css',
   './src/main.js',
   './src/config/constants.js',
+  './src/config/supabaseConfig.js',
   './src/utils/dateUtils.js',
   './src/i18n/index.js',
   './src/i18n/locales/ar.js',
@@ -25,8 +27,11 @@ const PRECACHE_URLS = [
   './src/services/syncPort.js',
   './src/services/settingsService.js',
   './src/services/eventService.js',
+  './src/services/supabaseClient.js',
+  './src/services/supabaseSyncService.js',
   './src/ui/icons.js',
   './src/ui/state.js',
+  './src/ui/components/AuthModal.js',
   './src/ui/components/Header.js',
   './src/ui/components/SearchFilterBar.js',
   './src/ui/components/BottomNav.js',
@@ -38,6 +43,8 @@ const PRECACHE_URLS = [
   './src/ui/views/MonthView.js',
   './src/ui/views/SettingsView.js',
 ];
+
+const KEEP_CACHES = new Set([CACHE_NAME, FONT_CACHE_NAME, SDK_CACHE_NAME]);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -53,11 +60,7 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== CACHE_NAME && k !== FONT_CACHE_NAME)
-            .map((k) => caches.delete(k))
-        )
+        Promise.all(keys.filter((k) => !KEEP_CACHES.has(k)).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
   );
@@ -68,6 +71,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // Never intercept Supabase API / Auth endpoints
+  if (url.hostname.endsWith('.supabase.co')) {
+    return;
+  }
 
   // Cache-first with background refresh for Google Fonts (IBM Plex Sans Arabic)
   if (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com') {
@@ -83,6 +91,22 @@ self.addEventListener('fetch', (event) => {
           })
           .catch(() => cached);
         return cached || fetchPromise;
+      })
+    );
+    return;
+  }
+
+  // Cache pinned Supabase JS CDN modules for offline availability
+  if (url.origin === 'https://cdn.jsdelivr.net') {
+    event.respondWith(
+      caches.open(SDK_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const networkRes = await fetch(request);
+        if (networkRes && networkRes.ok) {
+          cache.put(request, networkRes.clone());
+        }
+        return networkRes;
       })
     );
     return;

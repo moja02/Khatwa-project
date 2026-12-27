@@ -2,6 +2,7 @@ import { THEME_MODES, VIEWS } from './config/constants.js';
 import { i18n } from './i18n/index.js';
 import { EventService } from './services/eventService.js';
 import { SettingsService } from './services/settingsService.js';
+import { SupabaseSyncService } from './services/supabaseSyncService.js';
 import {
   createBackupPayload,
   mergeBackupIntoStorage,
@@ -12,6 +13,7 @@ import {
   IndexedDbStorage,
   requestPersistentStorage,
 } from './storage/indexedDbStorage.js';
+import { createAuthModal } from './ui/components/AuthModal.js';
 import { renderBottomNav } from './ui/components/BottomNav.js';
 import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
 import { createEventSheet } from './ui/components/EventSheet.js';
@@ -68,7 +70,8 @@ async function bootstrap() {
   await storage.init();
 
   const settingsService = new SettingsService(storage);
-  const eventService = new EventService(storage);
+  const syncService = new SupabaseSyncService(storage);
+  const eventService = new EventService(storage, syncService);
   const store = createAppStore();
 
   const headerEl = document.getElementById('app-header');
@@ -77,6 +80,7 @@ async function bootstrap() {
   const bottomNavEl = document.getElementById('bottom-nav');
   const fabBtn = document.getElementById('fab-add-btn');
   const sheetRoot = document.getElementById('sheet-root');
+  const authRoot = document.getElementById('auth-root');
   const confirmRoot = document.getElementById('confirm-root');
   const toastRoot = document.getElementById('toast-root');
 
@@ -86,14 +90,59 @@ async function bootstrap() {
   const toast = createToastManager(toastRoot);
   const confirmDialog = createConfirmDialog(confirmRoot);
 
-  async function refreshEventsAndStorage() {
-    const [events, storageStatus] = await Promise.all([
+  async function refreshAllState() {
+    const [events, storageStatus, authStatus] = await Promise.all([
       eventService.getAllEvents(),
       getStorageStatus(),
+      syncService.getAuthStatus(),
     ]);
     const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
-    store.setState({ events, storageStatus, showBackupReminder });
+    store.setState({ events, storageStatus, authStatus, showBackupReminder });
   }
+
+  async function runProtectedSync({ showToastOnSuccess = false } = {}) {
+    try {
+      await syncService.requireAuthenticated();
+      await syncService.sync();
+      await refreshAllState();
+      if (showToastOnSuccess) {
+        toast.show({ message: i18n.t('toast.syncComplete'), type: 'success' });
+      }
+    } catch (err) {
+      if (err?.message === 'AUTH_REQUIRED') {
+        toast.show({ message: i18n.t('toast.syncAuthRequired'), type: 'info' });
+        authModal.open('signin');
+        return;
+      }
+      if (showToastOnSuccess) {
+        toast.show({ message: i18n.t('toast.syncError'), type: 'error' });
+      }
+    }
+  }
+
+  const authModal = createAuthModal(authRoot, syncService, {
+    onSignedIn: async () => {
+      await refreshAllState();
+      toast.show({ message: i18n.t('toast.signedIn'), type: 'success' });
+      await runProtectedSync({ showToastOnSuccess: false });
+    },
+    onMessage: (message, type) => {
+      toast.show({ message, type, durationMs: 5000 });
+    },
+  });
+
+  syncService.onChange(async (evt) => {
+    if (evt.type === 'sync') {
+      store.setState({ syncState: evt.state === 'syncing' ? 'syncing' : 'idle' });
+      if (evt.state === 'idle') {
+        const events = await eventService.getAllEvents();
+        store.setState({ events });
+      }
+    } else if (evt.type === 'auth') {
+      const authStatus = await syncService.getAuthStatus();
+      store.setState({ authStatus });
+    }
+  });
 
   async function handleExportBackup() {
     try {
@@ -118,7 +167,7 @@ async function bootstrap() {
       const text = await file.text();
       const validated = parseAndValidateBackup(text);
       const result = await mergeBackupIntoStorage(storage, validated);
-      await refreshEventsAndStorage();
+      await refreshAllState();
       toast.show({
         message: i18n.t('toast.imported', {
           added: result.addedCount,
@@ -127,6 +176,9 @@ async function bootstrap() {
         type: 'success',
         durationMs: 5000,
       });
+      if (store.getState().authStatus?.authenticated) {
+        syncService.scheduleSync(300);
+      }
     } catch {
       toast.show({ message: i18n.t('toast.importInvalid'), type: 'error', durationMs: 5000 });
     }
@@ -147,7 +199,7 @@ async function bootstrap() {
     if (!confirmed) return false;
 
     const deletedSnapshot = await eventService.deleteEvent(eventId);
-    await refreshEventsAndStorage();
+    await refreshAllState();
 
     if (deletedSnapshot) {
       toast.show({
@@ -156,7 +208,7 @@ async function bootstrap() {
         actionLabel: i18n.t('toast.undo'),
         onAction: async () => {
           await eventService.restoreEvent(deletedSnapshot);
-          await refreshEventsAndStorage();
+          await refreshAllState();
           toast.show({ message: i18n.t('toast.restored'), type: 'success' });
         },
       });
@@ -169,11 +221,11 @@ async function bootstrap() {
       try {
         if (mode === 'edit' && id) {
           await eventService.updateEvent(id, payload);
-          await refreshEventsAndStorage();
+          await refreshAllState();
           toast.show({ message: i18n.t('toast.updated'), type: 'success' });
         } else {
           await eventService.addEvent(payload);
-          await refreshEventsAndStorage();
+          await refreshAllState();
           toast.show({ message: i18n.t('toast.saved'), type: 'success' });
         }
       } catch {
@@ -219,6 +271,13 @@ async function bootstrap() {
 
   function renderApp(state) {
     renderHeader(headerEl, state, {
+      onCloudAction: () => {
+        if (state.authStatus?.authenticated) {
+          runProtectedSync({ showToastOnSuccess: true });
+        } else {
+          authModal.open('signin');
+        }
+      },
       onExportBackup: handleExportBackup,
       onDismissBackupReminder: async () => {
         await settingsService.snoozeBackupReminder();
@@ -243,7 +302,7 @@ async function bootstrap() {
           onOpenEdit: openEditSheet,
           onToggleStar: async (id) => {
             await eventService.toggleImportant(id);
-            await refreshEventsAndStorage();
+            await refreshAllState();
           },
           onRequestDelete: handleRequestDelete,
         });
@@ -281,6 +340,13 @@ async function bootstrap() {
 
       case VIEWS.SETTINGS:
         renderSettingsView(mainEl, state, {
+          onOpenAuth: () => authModal.open('signin'),
+          onSyncNow: () => runProtectedSync({ showToastOnSuccess: true }),
+          onSignOut: async () => {
+            await syncService.signOut();
+            await refreshAllState();
+            toast.show({ message: i18n.t('toast.signedOut'), type: 'info' });
+          },
           onToggleTheme: async () => {
             const nextTheme = await settingsService.toggleTheme();
             applyThemeToDocument(nextTheme);
@@ -327,7 +393,11 @@ async function bootstrap() {
     store.setState({ installPromptEvent: null });
   });
 
-  // Load initial settings, request persistent storage, and fetch events
+  window.addEventListener('online', () => {
+    syncService.initAuthListener().then(() => syncService.scheduleSync(300));
+  });
+
+  // Load initial settings, request persistent storage, fetch events, and initialize auth/sync
   const loadedSettings = await settingsService.load();
   i18n.setLocale(loadedSettings.locale);
   document.documentElement.lang = i18n.getLocale();
@@ -335,17 +405,24 @@ async function bootstrap() {
   applyThemeToDocument(loadedSettings.theme);
 
   await requestPersistentStorage();
-  const [events, storageStatus] = await Promise.all([
+  await syncService.initAuthListener();
+  const [events, storageStatus, authStatus] = await Promise.all([
     eventService.getAllEvents(),
     getStorageStatus(),
+    syncService.getAuthStatus(),
   ]);
 
   store.setState({
     settings: loadedSettings,
     events,
     storageStatus,
+    authStatus,
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
   });
+
+  if (authStatus.authenticated) {
+    syncService.scheduleSync(200);
+  }
 
   registerServiceWorker();
 }

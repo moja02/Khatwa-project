@@ -7,13 +7,14 @@ function getEventSignature(evt) {
 }
 
 export function createBackupPayload(events, settings = {}) {
+  const activeEvents = events.filter((e) => !e.deletedAt);
   return {
     app: APP_NAME,
     appVersion: APP_VERSION,
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
-    eventsCount: events.length,
-    events: events.map((e) => ({ ...e })),
+    eventsCount: activeEvents.length,
+    events: activeEvents.map((e) => ({ ...e })),
     settings: {
       theme: settings.theme,
       locale: settings.locale,
@@ -66,7 +67,7 @@ export function parseAndValidateBackup(rawText) {
  * Merges validated backup events into storage without duplicating or deleting existing records.
  */
 export async function mergeBackupIntoStorage(storage, backupPayload) {
-  const existingEvents = await storage.getAllEvents();
+  const existingEvents = (await storage.getAllEvents()).filter((e) => !e.deletedAt);
   const existingIds = new Set(existingEvents.map((e) => e.id));
   const existingSignatures = new Set(existingEvents.map(getEventSignature));
 

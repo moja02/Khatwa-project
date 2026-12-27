@@ -577,3 +577,78 @@
   width: 15px;
   height: 15px;
 }
+
+/* Cloud Sync Pill in Header */
+.cloud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.cloud-pill__icon {
+  width: 14px;
+  height: 14px;
+}
+
+.cloud-pill.is-connected {
+  background: var(--primary-soft);
+  border-color: rgba(20, 184, 166, 0.3);
+  color: var(--primary-text);
+}
+
+.cloud-pill.is-syncing {
+  background: var(--accent-soft);
+  border-color: rgba(249, 115, 22, 0.3);
+  color: var(--accent);
+}
+
+/* Auth Modal */
+.auth-dialog {
+  width: 100%;
+  max-width: 410px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 1.2rem;
+  box-shadow: var(--shadow-md);
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.35rem;
+  background: var(--bg);
+  padding: 0.25rem;
+  border-radius: var(--radius-sm);
+  margin-bottom: 0.9rem;
+}
+
+.auth-tab {
+  padding: 0.42rem 0.5rem;
+  border-radius: 7px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: all 0.15s ease;
+}
+
+.auth-tab.is-active {
+  background: var(--surface);
+  color: var(--primary-text);
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}

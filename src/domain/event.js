@@ -11,11 +11,22 @@ import {
   parseLocalDateKey,
 } from '../utils/dateUtils.js';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value) {
+  return typeof value === 'string' && UUID_REGEX.test(value);
+}
+
 export function generateEventId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  // Fallback RFC4122 v4 generator
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 export function normalizeAmount(rawAmount, category) {
@@ -38,7 +49,7 @@ export function isValidDateKey(dateKey) {
 }
 
 /**
- * Creates a normalized Event entity ready for local storage and future cloud sync.
+ * Creates a normalized Event entity ready for local storage and Supabase sync.
  */
 export function createEvent(input) {
   const title = typeof input?.title === 'string' ? input.title.trim() : '';
@@ -66,7 +77,7 @@ export function createEvent(input) {
     isImportant,
     createdAt: typeof input?.createdAt === 'string' ? input.createdAt : nowIso,
     updatedAt: typeof input?.updatedAt === 'string' ? input.updatedAt : nowIso,
-    // Sync & multi-account readiness
+    deletedAt: typeof input?.deletedAt === 'string' ? input.deletedAt : null,
     userId: input?.userId ?? null,
     syncStatus: input?.syncStatus ?? 'local',
     version: Number.isInteger(input?.version) && input.version > 0 ? input.version : 1,
@@ -100,8 +111,9 @@ export function validateImportedEvent(raw) {
     isImportant: Boolean(raw.isImportant),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+    deletedAt: null,
     userId: raw.userId ?? null,
-    syncStatus: 'local',
+    syncStatus: 'pending',
     version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
   });
 }

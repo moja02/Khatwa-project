@@ -767,3 +767,13 @@
 .storage-metric strong {
   color: var(--text);
 }
+
+.settings-row-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.settings-row-buttons .btn {
+  flex: 1;
+}

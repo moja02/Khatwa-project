@@ -7,6 +7,20 @@ export function renderHeader(container, state, handlers) {
   const greeting = i18n.getGreeting(new Date());
   const formattedToday = i18n.formatFullDate(todayKey);
 
+  const isAuth = Boolean(state.authStatus?.authenticated);
+  const isSyncing = state.syncState === 'syncing';
+  const cloudLabel = isSyncing
+    ? i18n.t('auth.cloudBadgeSyncing')
+    : isAuth
+      ? i18n.t('auth.cloudBadgeSignedIn')
+      : i18n.t('auth.cloudBadgeOffline');
+
+  const cloudClass = isSyncing
+    ? 'cloud-pill is-syncing'
+    : isAuth
+      ? 'cloud-pill is-connected'
+      : 'cloud-pill';
+
   const reminderHtml = state.showBackupReminder
     ? `
       <div class="backup-reminder" role="status">
@@ -41,9 +55,16 @@ export function renderHeader(container, state, handlers) {
           <p class="app-header__date">${formattedToday}</p>
         </div>
       </div>
+
+      <button type="button" class="${cloudClass}" data-action="cloud-action">
+        <span class="cloud-pill__icon">${isAuth ? ICONS.cloud : ICONS.user}</span>
+        <span>${cloudLabel}</span>
+      </button>
     </div>
     ${reminderHtml}
   `;
+
+  container.querySelector('[data-action="cloud-action"]')?.addEventListener('click', handlers.onCloudAction);
 
   if (state.showBackupReminder) {
     container.querySelector('[data-action="reminder-export"]')?.addEventListener('click', handlers.onExportBackup);

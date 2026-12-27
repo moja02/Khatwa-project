@@ -27,6 +27,12 @@ export function createAppStore() {
       usageBytes: null,
       quotaBytes: null,
     },
+    authStatus: {
+      authenticated: false,
+      userId: null,
+      email: null,
+    },
+    syncState: 'idle',
     showBackupReminder: false,
     installPromptEvent: null,
   };
