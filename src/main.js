@@ -17,6 +17,7 @@ import {
 } from './storage/indexedDbStorage.js';
 import { createAuthModal } from './ui/components/AuthModal.js';
 import { renderBottomNav } from './ui/components/BottomNav.js';
+import { createCameraCaptureModal } from './ui/components/CameraCaptureModal.js';
 import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
 import { createEventSheet } from './ui/components/EventSheet.js';
 import { renderHeader } from './ui/components/Header.js';
@@ -87,6 +88,7 @@ async function bootstrap() {
   const sheetRoot = document.getElementById('sheet-root');
   const authRoot = document.getElementById('auth-root');
   const nameRoot = document.getElementById('name-root');
+  const cameraRoot = document.getElementById('camera-root');
   const lightboxRoot = document.getElementById('lightbox-root');
   const confirmRoot = document.getElementById('confirm-root');
   const toastRoot = document.getElementById('toast-root');
@@ -96,7 +98,8 @@ async function bootstrap() {
 
   const toast = createToastManager(toastRoot);
   const confirmDialog = createConfirmDialog(confirmRoot);
-  const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore);
+  const cameraModal = createCameraCaptureModal(cameraRoot);
+  const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore, storage);
 
   const nameModal = createNamePromptModal(nameRoot, {
     onSaveName: async (fullName) => {
@@ -269,6 +272,11 @@ async function bootstrap() {
   }
 
   const eventSheet = createEventSheet(sheetRoot, photoUrlStore, {
+    onOpenCamera: (onUsePhoto) => cameraModal.open(onUsePhoto),
+    onGetPhotoBlob: async (photoId) => {
+      const record = await storage.getPhoto(photoId);
+      return record?.blob || null;
+    },
     onSubmit: async ({ mode, id, payload, newCompressedPhoto, keepExistingPhotoId }) => {
       try {
         let finalPhotoId = keepExistingPhotoId || null;

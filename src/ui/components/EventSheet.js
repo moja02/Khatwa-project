@@ -6,7 +6,7 @@ import {
 } from '../../config/constants.js';
 import { i18n } from '../../i18n/index.js';
 import { getCurrentTimeString, getTodayKey } from '../../utils/dateUtils.js';
-import { compressImageFile } from '../../utils/imageCompressor.js';
+import { savePhotoToDevice } from '../../utils/savePhotoToDevice.js';
 import { escapeHtml, getCategoryIcon, ICONS } from '../icons.js';
 
 export function createEventSheet(container, photoUrlStore, handlers) {
@@ -21,7 +21,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
   let existingPhotoId = null;
   let newCompressedPhoto = null;
   let previewObjectUrl = null;
-  let isCompressing = false;
 
   function buildSuggestions(frequentTitles) {
     const seen = new Set();
@@ -58,7 +57,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
     revokeTempPreview();
     existingPhotoId = null;
     newCompressedPhoto = null;
-    isCompressing = false;
     container.hidden = true;
     container.innerHTML = '';
     if (onKeyDownHandler) {
@@ -75,7 +73,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
     isImportant = mode === 'edit' && event ? Boolean(event.isImportant) : false;
     existingPhotoId = mode === 'edit' && event ? event.photoId || null : null;
     newCompressedPhoto = null;
-    isCompressing = false;
 
     const initialTitle = mode === 'edit' && event ? event.title : '';
     const initialDate = mode === 'edit' && event ? event.dateKey : defaultDateKey || getTodayKey();
@@ -148,21 +145,15 @@ export function createEventSheet(container, photoUrlStore, handlers) {
                 enterkeyhint="done"
                 maxlength="240"
               />
-              <label
-                for="sheet-photo-input"
+              <button
+                type="button"
                 id="sheet-camera-btn"
                 class="camera-toggle ${existingPhotoId ? 'is-active' : ''}"
                 title="${i18n.t('sheet.addPhotoLabel')}"
                 aria-label="${i18n.t('sheet.addPhotoLabel')}"
               >
                 ${ICONS.camera}
-                <input
-                  type="file"
-                  id="sheet-photo-input"
-                  accept="image/*"
-                  hidden
-                />
-              </label>
+              </button>
               <button
                 type="button"
                 id="sheet-star-btn"
@@ -181,7 +172,12 @@ export function createEventSheet(container, photoUrlStore, handlers) {
               <div class="sheet-photo-preview__actions">
                 <span id="sheet-photo-status" class="sheet-photo-preview__meta"></span>
                 <div class="sheet-photo-preview__btns">
-                  <label for="sheet-photo-input" class="link-pill">${i18n.t('sheet.changePhotoLabel')}</label>
+                  <button type="button" id="sheet-photo-retake-btn" class="link-pill">
+                    ${i18n.t('sheet.changePhotoLabel')}
+                  </button>
+                  <button type="button" id="sheet-photo-save-btn" class="link-pill">
+                    ${i18n.t('sheet.savePhotoToGallery')}
+                  </button>
                   <button type="button" id="sheet-photo-remove-btn" class="link-pill link-pill--danger">
                     ${i18n.t('sheet.removePhotoLabel')}
                   </button>
@@ -260,10 +256,11 @@ export function createEventSheet(container, photoUrlStore, handlers) {
     const form = container.querySelector('#event-sheet-form');
     const titleInput = container.querySelector('#sheet-title-input');
     const cameraBtn = container.querySelector('#sheet-camera-btn');
-    const photoInput = container.querySelector('#sheet-photo-input');
     const photoPreviewBox = container.querySelector('#sheet-photo-preview');
     const photoImg = container.querySelector('#sheet-photo-img');
     const photoStatusEl = container.querySelector('#sheet-photo-status');
+    const photoRetakeBtn = container.querySelector('#sheet-photo-retake-btn');
+    const photoSaveGalleryBtn = container.querySelector('#sheet-photo-save-btn');
     const photoRemoveBtn = container.querySelector('#sheet-photo-remove-btn');
     const starBtn = container.querySelector('#sheet-star-btn');
     const amountRow = container.querySelector('#sheet-amount-row');
@@ -271,7 +268,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
     const dateInput = container.querySelector('#sheet-date-input');
     const timeInput = container.querySelector('#sheet-time-input');
     const errorEl = container.querySelector('#sheet-error-msg');
-    const saveBtn = container.querySelector('#sheet-save-btn');
     const deleteBtn = container.querySelector('#sheet-delete-btn');
 
     // Focus synchronously inside user gesture so mobile keyboard opens immediately.
@@ -281,7 +277,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
       titleInput.setSelectionRange(len, len);
     }
 
-    // Load existing photo preview if editing an event with a photo
     if (existingPhotoId && photoUrlStore) {
       photoUrlStore.getUrl(existingPhotoId).then((url) => {
         if (url && isOpen && existingPhotoId && !newCompressedPhoto) {
@@ -301,22 +296,10 @@ export function createEventSheet(container, photoUrlStore, handlers) {
       errorEl.textContent = '';
     };
 
-    titleInput.addEventListener('input', clearError);
-
-    photoInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      photoInput.value = '';
-      if (!file) return;
-
+    const launchCamera = () => {
       clearError();
-      isCompressing = true;
-      saveBtn.disabled = true;
-      photoPreviewBox.hidden = false;
-      photoStatusEl.textContent = i18n.t('sheet.compressingPhoto');
-
-      try {
-        const compressed = await compressImageFile(file);
-        if (!isOpen) return;
+      handlers.onOpenCamera((compressed) => {
+        if (!isOpen || !compressed) return;
         revokeTempPreview();
         newCompressedPhoto = compressed;
         existingPhotoId = null;
@@ -324,16 +307,25 @@ export function createEventSheet(container, photoUrlStore, handlers) {
         photoImg.src = previewObjectUrl;
         const kb = Math.max(1, Math.round(compressed.sizeBytes / 1024));
         photoStatusEl.textContent = `${compressed.width}×${compressed.height} · ${kb} KB`;
+        photoPreviewBox.hidden = false;
         cameraBtn.classList.add('is-active');
-      } catch {
-        if (!newCompressedPhoto && !existingPhotoId) {
-          photoPreviewBox.hidden = true;
-        }
-        photoStatusEl.textContent = '';
-        showError(i18n.t('sheet.photoError'));
-      } finally {
-        isCompressing = false;
-        saveBtn.disabled = false;
+        photoSaveGalleryBtn.textContent = i18n.t('sheet.savePhotoToGallery');
+      });
+    };
+
+    titleInput.addEventListener('input', clearError);
+    cameraBtn.addEventListener('click', launchCamera);
+    photoRetakeBtn.addEventListener('click', launchCamera);
+
+    photoSaveGalleryBtn.addEventListener('click', async () => {
+      let blobToSave = newCompressedPhoto?.blob || null;
+      if (!blobToSave && existingPhotoId && handlers.onGetPhotoBlob) {
+        blobToSave = await handlers.onGetPhotoBlob(existingPhotoId);
+      }
+      if (!blobToSave) return;
+      const res = await savePhotoToDevice(blobToSave);
+      if (res.method !== 'cancelled') {
+        photoSaveGalleryBtn.textContent = i18n.t('camera.savedToGallery');
       }
     });
 
@@ -391,7 +383,6 @@ export function createEventSheet(container, photoUrlStore, handlers) {
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (isCompressing) return;
 
       const title = titleInput.value.trim();
       const hasPhoto = Boolean(newCompressedPhoto || existingPhotoId);
@@ -432,7 +423,9 @@ export function createEventSheet(container, photoUrlStore, handlers) {
     });
 
     onKeyDownHandler = (e) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape' && document.getElementById('camera-root')?.hidden !== false) {
+        close();
+      }
     };
     document.addEventListener('keydown', onKeyDownHandler);
   }
