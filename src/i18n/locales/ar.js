@@ -183,6 +183,13 @@ export default {
     openAuthBtn: 'تسجيل الدخول / إنشاء حساب',
     localModeDesc: 'أنت تستخدم الوضع المحلي حالياً. سجّل الدخول لمزامنة أحداثك وحفظها سحابياً بأمان.',
     pendingSyncCount: 'أحداث بانتظار المزامنة:',
+    profileNameLabel: 'الاسم:',
+    editNameBtn: 'تعديل الاسم',
+    nameModalTitle: 'مرحباً بك في خطوة',
+    nameModalDesc: 'اكتب اسمك ليظهر مع التحية في الواجهة الرئيسية (سيُعرض الاسم الأول فقط).',
+    nameInputPlaceholder: 'مثلاً: محمد جمال',
+    saveNameBtn: 'حفظ الاسم',
+    nameValidationEmpty: 'يرجى كتابة اسمك أولاً',
   },
   counts: {
     zero: 'لا توجد أحداث',

@@ -32,6 +32,7 @@ export function createAppStore() {
       userId: null,
       email: null,
     },
+    profileName: null,
     syncState: 'idle',
     showBackupReminder: false,
     installPromptEvent: null,

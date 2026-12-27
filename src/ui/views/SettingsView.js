@@ -42,6 +42,13 @@ export function renderSettingsView(container, state, handlers) {
       </div>
       <div class="storage-metrics">
         <div class="storage-metric">
+          <span>${i18n.t('auth.profileNameLabel')}</span>
+          <div style="display:flex;align-items:center;gap:0.45rem;">
+            <strong>${escapeHtml(state.profileName || '—')}</strong>
+            <button type="button" class="link-pill" id="edit-profile-name-btn">${i18n.t('auth.editNameBtn')}</button>
+          </div>
+        </div>
+        <div class="storage-metric">
           <span>${i18n.t('auth.pendingSyncCount')}</span>
           <strong>${pendingCount}</strong>
         </div>
@@ -180,6 +187,7 @@ export function renderSettingsView(container, state, handlers) {
     </div>
   `;
 
+  container.querySelector('#edit-profile-name-btn')?.addEventListener('click', handlers.onEditName);
   container.querySelector('#settings-google-btn')?.addEventListener('click', handlers.onGoogleSignIn);
   container.querySelector('#open-auth-btn')?.addEventListener('click', handlers.onOpenAuth);
   container.querySelector('#sync-now-btn')?.addEventListener('click', handlers.onSyncNow);

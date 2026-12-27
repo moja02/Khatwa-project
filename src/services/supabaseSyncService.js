@@ -3,6 +3,14 @@ import { getSupabaseClient } from './supabaseClient.js';
 import { SyncPort } from './syncPort.js';
 
 const LAST_SYNC_KEY_PREFIX = 'supabase_last_sync_';
+const PROFILE_NAME_KEY_PREFIX = 'profile_name_';
+const PROFILE_PENDING_KEY_PREFIX = 'profile_pending_';
+
+export function extractFirstName(fullName) {
+  const clean = typeof fullName === 'string' ? fullName.trim() : '';
+  if (!clean) return '';
+  return clean.split(/\s+/)[0] || '';
+}
 
 function toDbRow(evt, userId) {
   return {
@@ -163,6 +171,66 @@ export class SupabaseSyncService extends SyncPort {
     this.emit({ type: 'auth', event: 'SIGNED_OUT' });
   }
 
+  getSuggestedNameFromAuth(authStatus) {
+    const meta = authStatus?.claims?.user_metadata;
+    if (!meta || typeof meta !== 'object') return '';
+    const candidate = meta.full_name || meta.name || meta.given_name || '';
+    return typeof candidate === 'string' ? candidate.trim() : '';
+  }
+
+  async getProfileName() {
+    const auth = await this.getAuthStatus();
+    if (!auth.authenticated || !auth.userId) return null;
+
+    const cacheKey = `${PROFILE_NAME_KEY_PREFIX}${auth.userId}`;
+    const cached = await this.storage.getSetting(cacheKey);
+
+    const client = await this.clientProvider();
+    if (client && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      try {
+        const { data, error } = await client
+          .from('profiles')
+          .select('full_name')
+          .eq('id', auth.userId)
+          .maybeSingle();
+        if (!error && data?.full_name) {
+          await this.storage.setSetting(cacheKey, data.full_name);
+          return data.full_name;
+        }
+      } catch {
+        // Fallback to cached local profile name when offline
+      }
+    }
+
+    return cached || null;
+  }
+
+  async saveProfileName(fullName) {
+    const auth = await this.requireAuthenticated();
+    const clean = typeof fullName === 'string' ? fullName.trim().slice(0, 80) : '';
+    if (!clean) {
+      throw new Error('PROFILE_NAME_REQUIRED');
+    }
+
+    const cacheKey = `${PROFILE_NAME_KEY_PREFIX}${auth.userId}`;
+    const pendingKey = `${PROFILE_PENDING_KEY_PREFIX}${auth.userId}`;
+    await this.storage.setSetting(cacheKey, clean);
+
+    const client = await this.clientProvider();
+    if (client && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      const { error } = await client
+        .from('profiles')
+        .upsert({ id: auth.userId, full_name: clean }, { onConflict: 'id' });
+      if (!error) {
+        await this.storage.setSetting(pendingKey, null);
+        return clean;
+      }
+    }
+
+    await this.storage.setSetting(pendingKey, clean);
+    return clean;
+  }
+
   scheduleSync(delayMs = 600) {
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
@@ -302,6 +370,18 @@ export class SupabaseSyncService extends SyncPort {
 
         const syncedAt = maxUpdatedAt || new Date().toISOString();
         await this.storage.setSetting(syncKey, syncedAt);
+
+        // Sync pending profile name if saved offline
+        const pendingProfileKey = `${PROFILE_PENDING_KEY_PREFIX}${userId}`;
+        const pendingName = await this.storage.getSetting(pendingProfileKey);
+        if (pendingName) {
+          const { error: profErr } = await client
+            .from('profiles')
+            .upsert({ id: userId, full_name: pendingName }, { onConflict: 'id' });
+          if (!profErr) {
+            await this.storage.setSetting(pendingProfileKey, null);
+          }
+        }
 
         const result = {
           status: 'synced',

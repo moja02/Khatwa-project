@@ -2,11 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEvent, isUuid } from '../src/domain/event.js';
 import { EventService } from '../src/services/eventService.js';
-import { SupabaseSyncService } from '../src/services/supabaseSyncService.js';
+import { extractFirstName, SupabaseSyncService } from '../src/services/supabaseSyncService.js';
 import { MemoryStorage } from '../src/storage/storagePort.js';
 
-function createMockSupabaseClient({ claims = null, initialRemoteRows = [] } = {}) {
+function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initialProfile = null } = {}) {
   const remoteRows = new Map(initialRemoteRows.map((r) => [r.id, { ...r }]));
+  let profileRow = initialProfile ? { ...initialProfile } : null;
   let currentClaims = claims;
   let lastUpserted = [];
   let lastOAuthCall = null;
@@ -29,6 +30,25 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [] } = {}
       },
     },
     from(table) {
+      if (table === 'profiles') {
+        return {
+          select() {
+            return {
+              eq() {
+                return {
+                  async maybeSingle() {
+                    return { data: profileRow, error: null };
+                  },
+                };
+              },
+            };
+          },
+          async upsert(row) {
+            profileRow = { ...row };
+            return { error: null };
+          },
+        };
+      }
       assert.equal(table, 'events');
       return {
         async upsert(rows) {
@@ -197,5 +217,23 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
       provider: 'google',
       options: { redirectTo: 'https://moja02.github.io/Khatwa-project/' },
     });
+  });
+
+  it('extracts first name and saves/reads user profile name securely', async () => {
+    assert.equal(extractFirstName('  محمد   جمال لطفي '), 'محمد');
+    assert.equal(extractFirstName('سارة'), 'سارة');
+    assert.equal(extractFirstName('   '), '');
+
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const storage = new MemoryStorage();
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+    });
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+
+    assert.equal(await syncService.getProfileName(), null);
+    await syncService.saveProfileName('  محمد جمال  ');
+    assert.equal(await syncService.getProfileName(), 'محمد جمال');
+    assert.equal(extractFirstName(await syncService.getProfileName()), 'محمد');
   });
 });

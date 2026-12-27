@@ -1,10 +1,17 @@
 import { i18n } from '../../i18n/index.js';
+import { extractFirstName } from '../../services/supabaseSyncService.js';
 import { getTodayKey } from '../../utils/dateUtils.js';
-import { ICONS } from '../icons.js';
+import { escapeHtml, ICONS } from '../icons.js';
 
 export function renderHeader(container, state, handlers) {
   const todayKey = getTodayKey();
   const greeting = i18n.getGreeting(new Date());
+  const firstName = state.authStatus?.authenticated
+    ? extractFirstName(state.profileName)
+    : '';
+  const greetingText = firstName
+    ? `${greeting}، ${escapeHtml(firstName)}`
+    : greeting;
   const formattedToday = i18n.formatFullDate(todayKey);
 
   const isAuth = Boolean(state.authStatus?.authenticated);
@@ -50,7 +57,7 @@ export function renderHeader(container, state, handlers) {
         <div class="app-header__titles">
           <div class="app-header__greeting-row">
             <h1 class="app-header__title">${i18n.t('app.name')}</h1>
-            <span class="app-header__greeting">· ${greeting}</span>
+            <span class="app-header__greeting">· ${greetingText}</span>
           </div>
           <p class="app-header__date">${formattedToday}</p>
         </div>

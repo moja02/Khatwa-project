@@ -18,6 +18,7 @@ import { renderBottomNav } from './ui/components/BottomNav.js';
 import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
 import { createEventSheet } from './ui/components/EventSheet.js';
 import { renderHeader } from './ui/components/Header.js';
+import { createNamePromptModal } from './ui/components/NamePromptModal.js';
 import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
 import { createToastManager } from './ui/components/Toast.js';
 import { ICONS } from './ui/icons.js';
@@ -81,6 +82,7 @@ async function bootstrap() {
   const fabBtn = document.getElementById('fab-add-btn');
   const sheetRoot = document.getElementById('sheet-root');
   const authRoot = document.getElementById('auth-root');
+  const nameRoot = document.getElementById('name-root');
   const confirmRoot = document.getElementById('confirm-root');
   const toastRoot = document.getElementById('toast-root');
 
@@ -90,14 +92,29 @@ async function bootstrap() {
   const toast = createToastManager(toastRoot);
   const confirmDialog = createConfirmDialog(confirmRoot);
 
+  const nameModal = createNamePromptModal(nameRoot, {
+    onSaveName: async (fullName) => {
+      const saved = await syncService.saveProfileName(fullName);
+      store.setState({ profileName: saved });
+    },
+  });
+
+  function maybePromptForName(authStatus, profileName) {
+    if (!authStatus?.authenticated || profileName || nameModal.isOpen()) return;
+    const suggested = syncService.getSuggestedNameFromAuth(authStatus);
+    nameModal.open({ initialName: suggested, allowDismiss: true });
+  }
+
   async function refreshAllState() {
-    const [events, storageStatus, authStatus] = await Promise.all([
+    const [events, storageStatus, authStatus, profileName] = await Promise.all([
       eventService.getAllEvents(),
       getStorageStatus(),
       syncService.getAuthStatus(),
+      syncService.getProfileName(),
     ]);
     const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
-    store.setState({ events, storageStatus, authStatus, showBackupReminder });
+    store.setState({ events, storageStatus, authStatus, profileName, showBackupReminder });
+    return { authStatus, profileName };
   }
 
   async function runProtectedSync({ showToastOnSuccess = false } = {}) {
@@ -122,8 +139,9 @@ async function bootstrap() {
 
   const authModal = createAuthModal(authRoot, syncService, {
     onSignedIn: async () => {
-      await refreshAllState();
+      const { authStatus, profileName } = await refreshAllState();
       toast.show({ message: i18n.t('toast.signedIn'), type: 'success' });
+      maybePromptForName(authStatus, profileName);
       await runProtectedSync({ showToastOnSuccess: false });
     },
     onMessage: (message, type) => {
@@ -139,8 +157,14 @@ async function bootstrap() {
         store.setState({ events });
       }
     } else if (evt.type === 'auth') {
-      const authStatus = await syncService.getAuthStatus();
-      store.setState({ authStatus });
+      const [authStatus, profileName] = await Promise.all([
+        syncService.getAuthStatus(),
+        syncService.getProfileName(),
+      ]);
+      store.setState({ authStatus, profileName });
+      if (evt.event === 'SIGNED_IN') {
+        maybePromptForName(authStatus, profileName);
+      }
     }
   });
 
@@ -340,6 +364,12 @@ async function bootstrap() {
 
       case VIEWS.SETTINGS:
         renderSettingsView(mainEl, state, {
+          onEditName: () => {
+            nameModal.open({
+              initialName: state.profileName || syncService.getSuggestedNameFromAuth(state.authStatus),
+              allowDismiss: true,
+            });
+          },
           onGoogleSignIn: async () => {
             try {
               const redirectTo = `${window.location.origin}${window.location.pathname}`;
@@ -419,10 +449,11 @@ async function bootstrap() {
 
   await requestPersistentStorage();
   await syncService.initAuthListener();
-  const [events, storageStatus, authStatus] = await Promise.all([
+  const [events, storageStatus, authStatus, profileName] = await Promise.all([
     eventService.getAllEvents(),
     getStorageStatus(),
     syncService.getAuthStatus(),
+    syncService.getProfileName(),
   ]);
 
   store.setState({
@@ -430,10 +461,12 @@ async function bootstrap() {
     events,
     storageStatus,
     authStatus,
+    profileName,
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
   });
 
   if (authStatus.authenticated) {
+    maybePromptForName(authStatus, profileName);
     syncService.scheduleSync(200);
   }
 
