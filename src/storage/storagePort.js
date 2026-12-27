@@ -21,6 +21,21 @@ export class StoragePort {
   async deleteEvent(_id) {
     throw new Error('Not implemented');
   }
+  async putPhoto(_photo) {
+    throw new Error('Not implemented');
+  }
+  async getPhoto(_id) {
+    throw new Error('Not implemented');
+  }
+  async deletePhoto(_id) {
+    throw new Error('Not implemented');
+  }
+  async getAllPhotos() {
+    throw new Error('Not implemented');
+  }
+  async getPhotosStats() {
+    throw new Error('Not implemented');
+  }
   async getSetting(_key) {
     throw new Error('Not implemented');
   }
@@ -36,10 +51,11 @@ export class StoragePort {
  * In-memory StoragePort implementation for unit testing and SSR/fallback.
  */
 export class MemoryStorage extends StoragePort {
-  constructor(initialEvents = [], initialSettings = {}) {
+  constructor(initialEvents = [], initialSettings = {}, initialPhotos = []) {
     super();
     this.events = new Map(initialEvents.map((e) => [e.id, { ...e }]));
     this.settings = new Map(Object.entries(initialSettings));
+    this.photos = new Map(initialPhotos.map((p) => [p.id, { ...p }]));
   }
 
   async init() {
@@ -69,6 +85,32 @@ export class MemoryStorage extends StoragePort {
 
   async deleteEvent(id) {
     this.events.delete(id);
+  }
+
+  async putPhoto(photo) {
+    this.photos.set(photo.id, { ...photo });
+    return { ...photo };
+  }
+
+  async getPhoto(id) {
+    const found = this.photos.get(id);
+    return found ? { ...found } : null;
+  }
+
+  async deletePhoto(id) {
+    this.photos.delete(id);
+  }
+
+  async getAllPhotos() {
+    return Array.from(this.photos.values()).map((p) => ({ ...p }));
+  }
+
+  async getPhotosStats() {
+    let totalBytes = 0;
+    for (const p of this.photos.values()) {
+      totalBytes += p.sizeBytes || p.blob?.size || 0;
+    }
+    return { count: this.photos.size, totalBytes };
   }
 
   async getSetting(key) {

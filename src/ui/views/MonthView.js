@@ -1,9 +1,9 @@
 import { EXPENSE_CATEGORY } from '../../config/constants.js';
 import { i18n } from '../../i18n/index.js';
 import { getTodayKey, parseLocalDateKey } from '../../utils/dateUtils.js';
-import { getCategoryIcon, ICONS } from '../icons.js';
+import { escapeHtml, getCategoryIcon, ICONS } from '../icons.js';
 
-export function renderMonthView(container, state, eventService, handlers) {
+export function renderMonthView(container, state, eventService, photoUrlStore, handlers) {
   const todayKey = getTodayKey();
   const todayDate = parseLocalDateKey(todayKey);
   const { year, monthIndex } = state.monthCursor;
@@ -29,9 +29,14 @@ export function renderMonthView(container, state, eventService, handlers) {
           `heatmap__cell--lvl${cell.level}`,
           cell.inCurrentMonth ? '' : 'is-outside',
           isToday ? 'is-today' : '',
+          cell.featuredPhotoId ? 'has-photo' : '',
         ]
           .filter(Boolean)
           .join(' ');
+
+        const photoThumbHtml = cell.featuredPhotoId
+          ? `<img class="heatmap__photo" data-photo-id="${escapeHtml(cell.featuredPhotoId)}" alt="" loading="lazy" />`
+          : '';
 
         return `
           <button
@@ -41,6 +46,7 @@ export function renderMonthView(container, state, eventService, handlers) {
             aria-label="${i18n.formatFullDate(cell.dateKey)} — ${i18n.formatEventCount(cell.count)}"
           >
             <span class="heatmap__day-num">${cell.dayNumber}</span>
+            ${photoThumbHtml}
             <span class="heatmap__indicators">
               ${cell.count > 0 ? `<span class="heatmap__count">${cell.count}</span>` : ''}
               ${cell.hasImportant ? `<span class="heatmap__star" aria-hidden="true">★</span>` : ''}
@@ -139,6 +145,8 @@ export function renderMonthView(container, state, eventService, handlers) {
       </section>
     </div>
   `;
+
+  photoUrlStore?.hydrateImages(container);
 
   container.querySelector('[data-action="prev-month"]')?.addEventListener('click', () => handlers.onShiftMonth(-1));
   container.querySelector('[data-action="next-month"]')?.addEventListener('click', () => handlers.onShiftMonth(1));

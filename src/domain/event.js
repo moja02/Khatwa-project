@@ -53,8 +53,11 @@ export function isValidDateKey(dateKey) {
  */
 export function createEvent(input) {
   const title = typeof input?.title === 'string' ? input.title.trim() : '';
-  if (!title) {
-    throw new Error('Event title is required');
+  const photoId =
+    typeof input?.photoId === 'string' && input.photoId.trim() ? input.photoId.trim() : null;
+
+  if (!title && !photoId) {
+    throw new Error('Event title or photo is required');
   }
 
   const category = CATEGORY_IDS.includes(input?.category) ? input.category : DEFAULT_CATEGORY;
@@ -69,6 +72,7 @@ export function createEvent(input) {
   return {
     id: typeof input?.id === 'string' && input.id.trim() ? input.id.trim() : generateEventId(),
     title,
+    photoId,
     category,
     amount,
     dateKey,
@@ -85,11 +89,14 @@ export function createEvent(input) {
 }
 
 /**
- * Validates and normalizes an untrusted event record (e.g. from JSON backup import).
+ * Validates and normalizes an untrusted event record (e.g. from JSON/ZIP backup import).
  */
 export function validateImportedEvent(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  if (typeof raw.title !== 'string' || !raw.title.trim()) return null;
+  const hasTitle = typeof raw.title === 'string' && Boolean(raw.title.trim());
+  const photoId =
+    typeof raw.photoId === 'string' && raw.photoId.trim() ? raw.photoId.trim() : null;
+  if (!hasTitle && !photoId) return null;
   if (!isValidDateKey(raw.dateKey)) return null;
   if (!isValidTimeString(raw.time)) return null;
 
@@ -103,7 +110,8 @@ export function validateImportedEvent(raw) {
 
   return createEvent({
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : generateEventId(),
-    title: raw.title,
+    title: hasTitle ? raw.title : '',
+    photoId,
     category,
     amount,
     dateKey: raw.dateKey,

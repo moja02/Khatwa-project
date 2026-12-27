@@ -26,7 +26,9 @@ export function renderSettingsView(container, state, handlers) {
     storageStatusText = i18n.t('settingsView.storagePersistent');
   }
 
-  const formattedUsage = formatBytes(usageBytes);
+  const formattedUsage = formatBytes(usageBytes) || i18n.t('settingsView.usageUnavailable');
+  const formattedPhotosSize = formatBytes(state.photosStats?.totalBytes || 0) || '0 B';
+  const photosCount = state.photosStats?.count || 0;
 
   const isAuthenticated = Boolean(state.authStatus?.authenticated);
   const isSyncing = state.syncState === 'syncing';
@@ -131,7 +133,7 @@ export function renderSettingsView(container, state, handlers) {
             <input
               type="file"
               id="import-backup-input"
-              accept=".json,application/json"
+              accept=".zip,.json,application/zip,application/json"
               hidden
             />
           </label>
@@ -149,14 +151,18 @@ export function renderSettingsView(container, state, handlers) {
             <span>${i18n.t('settingsView.eventsCountLabel')}</span>
             <strong>${state.events.length}</strong>
           </div>
-          ${
-            formattedUsage
-              ? `<div class="storage-metric">
-                   <span>${i18n.t('settingsView.usageLabel')}</span>
-                   <strong dir="ltr">${formattedUsage}</strong>
-                 </div>`
-              : ''
-          }
+          <div class="storage-metric">
+            <span>${i18n.t('settingsView.photosCountLabel')}</span>
+            <strong>${photosCount}</strong>
+          </div>
+          <div class="storage-metric">
+            <span>${i18n.t('settingsView.photosSizeLabel')}</span>
+            <strong dir="ltr">${formattedPhotosSize}</strong>
+          </div>
+          <div class="storage-metric">
+            <span>${i18n.t('settingsView.usageLabel')}</span>
+            <strong dir="ltr">${formattedUsage}</strong>
+          </div>
         </div>
         ${
           supported && !persisted

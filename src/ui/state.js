@@ -27,6 +27,10 @@ export function createAppStore() {
       usageBytes: null,
       quotaBytes: null,
     },
+    photosStats: {
+      count: 0,
+      totalBytes: 0,
+    },
     authStatus: {
       authenticated: false,
       userId: null,

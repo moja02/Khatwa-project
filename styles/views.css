@@ -777,3 +777,98 @@
 .settings-row-buttons .btn {
   flex: 1;
 }
+
+/* Day, Week & Month Photo Thumbnails */
+.event-thumb-btn {
+  width: 54px;
+  height: 54px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+
+.event-thumb-btn:active {
+  transform: scale(0.95);
+}
+
+.event-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.event-thumb-img.is-loaded {
+  opacity: 1;
+}
+
+.event-card__photo-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.event-card__photo-only svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Week Card with Featured Photo */
+.week-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.week-card__content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.week-card__photo {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.week-card__photo.is-loaded {
+  opacity: 1;
+}
+
+/* Month Heatmap Cell with Photo */
+.heatmap__cell {
+  position: relative;
+  overflow: hidden;
+}
+
+.heatmap__photo {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.heatmap__photo.is-loaded {
+  opacity: 1;
+}

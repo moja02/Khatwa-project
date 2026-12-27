@@ -150,7 +150,7 @@ export class EventService {
     const counts = new Map();
     for (const evt of events) {
       if (evt.deletedAt) continue;
-      const title = evt.title.trim();
+      const title = typeof evt.title === 'string' ? evt.title.trim() : '';
       if (!title) continue;
       const prev = counts.get(title) || { title, count: 0, lastTs: 0 };
       prev.count += 1;
@@ -165,6 +165,23 @@ export class EventService {
       })
       .slice(0, limit)
       .map((item) => item.title);
+  }
+
+  async cleanupOrphanedPhotos() {
+    if (typeof this.storage.getAllPhotos !== 'function') return 0;
+    const [events, photos] = await Promise.all([
+      this.storage.getAllEvents(),
+      this.storage.getAllPhotos(),
+    ]);
+    const referenced = new Set(events.map((e) => e.photoId).filter(Boolean));
+    let removed = 0;
+    for (const photo of photos) {
+      if (!referenced.has(photo.id)) {
+        await this.storage.deletePhoto(photo.id);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   buildDaySummary(allEvents, dateKey, filters = {}) {
@@ -214,6 +231,9 @@ export class EventService {
       const dayEvents = sortEventsChronologically(byDate.get(dateKey) || []);
       const importantList = dayEvents.filter((e) => e.isImportant);
       const topEvent = importantList[0] || dayEvents[0] || null;
+      const photoEvents = dayEvents.filter((e) => e.photoId);
+      const featuredPhotoId =
+        (photoEvents.find((e) => e.isImportant) || photoEvents[0])?.photoId || null;
       const dayExpenses = sumExpenses(dayEvents);
       totalCount += dayEvents.length;
       expenseTotal += dayExpenses;
@@ -223,6 +243,7 @@ export class EventService {
         count: dayEvents.length,
         hasImportant: importantList.length > 0,
         topEvent,
+        featuredPhotoId,
         expenseTotal: dayExpenses,
       };
     });
@@ -260,6 +281,9 @@ export class EventService {
         const dayEvents = byDate.get(cell.dateKey) || [];
         const count = dayEvents.length;
         const hasImportant = dayEvents.some((e) => e.isImportant);
+        const photoEvents = dayEvents.filter((e) => e.photoId);
+        const featuredPhotoId =
+          (photoEvents.find((e) => e.isImportant) || photoEvents[0])?.photoId || null;
 
         if (cell.inCurrentMonth) {
           inMonthDays.push(cell.dateKey);
@@ -276,6 +300,7 @@ export class EventService {
           count,
           level: getHeatmapLevel(count),
           hasImportant,
+          featuredPhotoId,
         };
       });
 

@@ -29,6 +29,9 @@ export class IndexedDbStorage extends StoragePort {
         if (!db.objectStoreNames.contains(DB_CONFIG.STORES.SETTINGS)) {
           db.createObjectStore(DB_CONFIG.STORES.SETTINGS, { keyPath: 'key' });
         }
+        if (!db.objectStoreNames.contains(DB_CONFIG.STORES.PHOTOS)) {
+          db.createObjectStore(DB_CONFIG.STORES.PHOTOS, { keyPath: 'id' });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -101,6 +104,61 @@ export class IndexedDbStorage extends StoragePort {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+  }
+
+  async putPhoto(photo) {
+    const db = await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_CONFIG.STORES.PHOTOS, 'readwrite');
+      const store = tx.objectStore(DB_CONFIG.STORES.PHOTOS);
+      store.put(photo);
+      tx.oncomplete = () => resolve({ ...photo });
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async getPhoto(id) {
+    if (!id) return null;
+    const db = await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_CONFIG.STORES.PHOTOS, 'readonly');
+      const store = tx.objectStore(DB_CONFIG.STORES.PHOTOS);
+      const req = store.get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async deletePhoto(id) {
+    if (!id) return;
+    const db = await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_CONFIG.STORES.PHOTOS, 'readwrite');
+      const store = tx.objectStore(DB_CONFIG.STORES.PHOTOS);
+      store.delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async getAllPhotos() {
+    const db = await this.ensureDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_CONFIG.STORES.PHOTOS, 'readonly');
+      const store = tx.objectStore(DB_CONFIG.STORES.PHOTOS);
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async getPhotosStats() {
+    const photos = await this.getAllPhotos();
+    let totalBytes = 0;
+    for (const p of photos) {
+      totalBytes += p.sizeBytes || p.blob?.size || 0;
+    }
+    return { count: photos.length, totalBytes };
   }
 
   async getSetting(key) {

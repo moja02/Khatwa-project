@@ -6,6 +6,23 @@ import { escapeHtml, getCategoryIcon, ICONS } from '../icons.js';
 function renderEventCard(evt, { compact = false } = {}) {
   const catLabel = i18n.t(`categories.${evt.category}`);
   const hasAmount = evt.category === EXPENSE_CATEGORY && evt.amount !== null && evt.amount !== undefined;
+  const displayTitle = evt.title
+    ? escapeHtml(evt.title)
+    : `<span class="event-card__photo-only">${ICONS.image} ${i18n.t('dayView.photoOnlyTitle')}</span>`;
+
+  const thumbHtml = evt.photoId
+    ? `
+      <button
+        type="button"
+        class="event-thumb-btn"
+        data-action="open-photo"
+        data-photo-id="${escapeHtml(evt.photoId)}"
+        aria-label="${i18n.t('dayView.openPhotoLabel')}"
+      >
+        <img class="event-thumb-img" data-photo-id="${escapeHtml(evt.photoId)}" alt="" loading="lazy" />
+      </button>
+    `
+    : '';
 
   return `
     <article
@@ -13,6 +30,7 @@ function renderEventCard(evt, { compact = false } = {}) {
       data-event-id="${escapeHtml(evt.id)}"
       data-category="${escapeHtml(evt.category)}"
     >
+      ${thumbHtml}
       <div class="event-card__main" data-action="edit" role="button" tabindex="0">
         <div class="event-card__top">
           <span class="event-card__time">${i18n.formatTime(evt.time)}</span>
@@ -26,7 +44,7 @@ function renderEventCard(evt, { compact = false } = {}) {
               : ''
           }
         </div>
-        <h3 class="event-card__title">${escapeHtml(evt.title)}</h3>
+        <h3 class="event-card__title">${displayTitle}</h3>
       </div>
 
       <div class="event-card__actions">
@@ -52,7 +70,7 @@ function renderEventCard(evt, { compact = false } = {}) {
   `;
 }
 
-export function renderDayView(container, state, eventService, handlers) {
+export function renderDayView(container, state, eventService, photoUrlStore, handlers) {
   const todayKey = getTodayKey();
   const dateKey = state.selectedDateKey;
   const isToday = dateKey === todayKey;
@@ -169,6 +187,8 @@ export function renderDayView(container, state, eventService, handlers) {
     </div>
   `;
 
+  photoUrlStore?.hydrateImages(container);
+
   container.querySelector('[data-action="prev-day"]')?.addEventListener('click', () => handlers.onShiftDay(-1));
   container.querySelector('[data-action="next-day"]')?.addEventListener('click', () => handlers.onShiftDay(1));
   container.querySelector('[data-action="back-today"]')?.addEventListener('click', () => handlers.onSelectDay(todayKey));
@@ -185,6 +205,11 @@ export function renderDayView(container, state, eventService, handlers) {
         e.preventDefault();
         handlers.onOpenEdit(id);
       }
+    });
+    card.querySelector('[data-action="open-photo"]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const photoId = e.currentTarget.dataset.photoId;
+      handlers.onOpenPhoto(id, photoId);
     });
     card.querySelector('[data-action="toggle-star"]')?.addEventListener('click', (e) => {
       e.stopPropagation();

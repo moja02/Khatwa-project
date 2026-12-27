@@ -3,7 +3,7 @@ import { i18n } from '../../i18n/index.js';
 import { getTodayKey, getWeekStartKey } from '../../utils/dateUtils.js';
 import { escapeHtml, getCategoryIcon, ICONS } from '../icons.js';
 
-export function renderWeekView(container, state, eventService, handlers) {
+export function renderWeekView(container, state, eventService, photoUrlStore, handlers) {
   const todayKey = getTodayKey();
   const currentWeekStart = getWeekStartKey(todayKey);
   const isCurrentWeek = state.weekStartKey === currentWeekStart;
@@ -24,14 +24,21 @@ export function renderWeekView(container, state, eventService, handlers) {
 
       let topEventHtml = `<span class="week-card__empty">${i18n.t('weekView.noEvents')}</span>`;
       if (day.topEvent) {
+        const topLabel = day.topEvent.title
+          ? escapeHtml(day.topEvent.title)
+          : i18n.t('dayView.photoOnlyTitle');
         topEventHtml = `
           <div class="week-card__top-event">
             ${day.topEvent.isImportant ? `<span class="week-card__star">${ICONS.starFilled}</span>` : ''}
             <span class="week-card__top-label">${i18n.t('weekView.topEventLabel')}</span>
-            <span class="week-card__top-title">${escapeHtml(day.topEvent.title)}</span>
+            <span class="week-card__top-title">${topLabel}</span>
           </div>
         `;
       }
+
+      const photoHtml = day.featuredPhotoId
+        ? `<img class="week-card__photo" data-photo-id="${escapeHtml(day.featuredPhotoId)}" alt="" loading="lazy" />`
+        : '';
 
       return `
         <button
@@ -39,24 +46,27 @@ export function renderWeekView(container, state, eventService, handlers) {
           class="week-card ${isToday ? 'is-today' : ''} ${day.count > 0 ? 'has-events' : ''}"
           data-date-key="${day.dateKey}"
         >
-          <div class="week-card__header">
-            <div class="week-card__day-info">
-              <span class="week-card__day-name">${dayName}</span>
-              <span class="week-card__date">${shortDate}</span>
-              ${isToday ? `<span class="today-pill">${i18n.t('dayView.todayBadge')}</span>` : ''}
+          <div class="week-card__content">
+            <div class="week-card__header">
+              <div class="week-card__day-info">
+                <span class="week-card__day-name">${dayName}</span>
+                <span class="week-card__date">${shortDate}</span>
+                ${isToday ? `<span class="today-pill">${i18n.t('dayView.todayBadge')}</span>` : ''}
+              </div>
+              <div class="week-card__badges">
+                ${
+                  day.expenseTotal > 0
+                    ? `<span class="expense-pill">${i18n.formatAmount(day.expenseTotal)}</span>`
+                    : ''
+                }
+                <span class="count-pill ${day.count > 0 ? 'is-filled' : ''}">${countText}</span>
+              </div>
             </div>
-            <div class="week-card__badges">
-              ${
-                day.expenseTotal > 0
-                  ? `<span class="expense-pill">${i18n.formatAmount(day.expenseTotal)}</span>`
-                  : ''
-              }
-              <span class="count-pill ${day.count > 0 ? 'is-filled' : ''}">${countText}</span>
+            <div class="week-card__body">
+              ${topEventHtml}
             </div>
           </div>
-          <div class="week-card__body">
-            ${topEventHtml}
-          </div>
+          ${photoHtml}
         </button>
       `;
     })
@@ -94,6 +104,8 @@ export function renderWeekView(container, state, eventService, handlers) {
       </div>
     </div>
   `;
+
+  photoUrlStore?.hydrateImages(container);
 
   container.querySelector('[data-action="prev-week"]')?.addEventListener('click', () => handlers.onShiftWeek(-1));
   container.querySelector('[data-action="next-week"]')?.addEventListener('click', () => handlers.onShiftWeek(1));

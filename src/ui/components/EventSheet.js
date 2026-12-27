@@ -6,15 +6,22 @@ import {
 } from '../../config/constants.js';
 import { i18n } from '../../i18n/index.js';
 import { getCurrentTimeString, getTodayKey } from '../../utils/dateUtils.js';
+import { compressImageFile } from '../../utils/imageCompressor.js';
 import { escapeHtml, getCategoryIcon, ICONS } from '../icons.js';
 
-export function createEventSheet(container, handlers) {
+export function createEventSheet(container, photoUrlStore, handlers) {
   let isOpen = false;
   let currentMode = 'add';
   let editingId = null;
   let selectedCategory = DEFAULT_CATEGORY;
   let isImportant = false;
   let onKeyDownHandler = null;
+
+  // Photo state for current sheet session
+  let existingPhotoId = null;
+  let newCompressedPhoto = null;
+  let previewObjectUrl = null;
+  let isCompressing = false;
 
   function buildSuggestions(frequentTitles) {
     const seen = new Set();
@@ -38,9 +45,20 @@ export function createEventSheet(container, handlers) {
     return result;
   }
 
+  function revokeTempPreview() {
+    if (previewObjectUrl) {
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = null;
+    }
+  }
+
   function close() {
     if (!isOpen) return;
     isOpen = false;
+    revokeTempPreview();
+    existingPhotoId = null;
+    newCompressedPhoto = null;
+    isCompressing = false;
     container.hidden = true;
     container.innerHTML = '';
     if (onKeyDownHandler) {
@@ -50,10 +68,14 @@ export function createEventSheet(container, handlers) {
   }
 
   function open({ mode = 'add', event = null, defaultDateKey = null, frequentTitles = [] } = {}) {
+    revokeTempPreview();
     currentMode = mode;
     editingId = mode === 'edit' && event ? event.id : null;
     selectedCategory = mode === 'edit' && event ? event.category : DEFAULT_CATEGORY;
     isImportant = mode === 'edit' && event ? Boolean(event.isImportant) : false;
+    existingPhotoId = mode === 'edit' && event ? event.photoId || null : null;
+    newCompressedPhoto = null;
+    isCompressing = false;
 
     const initialTitle = mode === 'edit' && event ? event.title : '';
     const initialDate = mode === 'edit' && event ? event.dateKey : defaultDateKey || getTodayKey();
@@ -125,8 +147,22 @@ export function createEventSheet(container, handlers) {
                 autocomplete="off"
                 enterkeyhint="done"
                 maxlength="240"
-                required
               />
+              <label
+                for="sheet-photo-input"
+                id="sheet-camera-btn"
+                class="camera-toggle ${existingPhotoId ? 'is-active' : ''}"
+                title="${i18n.t('sheet.addPhotoLabel')}"
+                aria-label="${i18n.t('sheet.addPhotoLabel')}"
+              >
+                ${ICONS.camera}
+                <input
+                  type="file"
+                  id="sheet-photo-input"
+                  accept="image/*"
+                  hidden
+                />
+              </label>
               <button
                 type="button"
                 id="sheet-star-btn"
@@ -139,6 +175,19 @@ export function createEventSheet(container, handlers) {
               </button>
             </div>
             <p id="sheet-error-msg" class="sheet__error" hidden></p>
+
+            <div id="sheet-photo-preview" class="sheet-photo-preview" hidden>
+              <img id="sheet-photo-img" class="sheet-photo-preview__img" alt="" />
+              <div class="sheet-photo-preview__actions">
+                <span id="sheet-photo-status" class="sheet-photo-preview__meta"></span>
+                <div class="sheet-photo-preview__btns">
+                  <label for="sheet-photo-input" class="link-pill">${i18n.t('sheet.changePhotoLabel')}</label>
+                  <button type="button" id="sheet-photo-remove-btn" class="link-pill link-pill--danger">
+                    ${i18n.t('sheet.removePhotoLabel')}
+                  </button>
+                </div>
+              </div>
+            </div>
 
             ${suggestionsHtml}
 
@@ -210,12 +259,19 @@ export function createEventSheet(container, handlers) {
     const closeBtn = container.querySelector('#sheet-close-btn');
     const form = container.querySelector('#event-sheet-form');
     const titleInput = container.querySelector('#sheet-title-input');
+    const cameraBtn = container.querySelector('#sheet-camera-btn');
+    const photoInput = container.querySelector('#sheet-photo-input');
+    const photoPreviewBox = container.querySelector('#sheet-photo-preview');
+    const photoImg = container.querySelector('#sheet-photo-img');
+    const photoStatusEl = container.querySelector('#sheet-photo-status');
+    const photoRemoveBtn = container.querySelector('#sheet-photo-remove-btn');
     const starBtn = container.querySelector('#sheet-star-btn');
     const amountRow = container.querySelector('#sheet-amount-row');
     const amountInput = container.querySelector('#sheet-amount-input');
     const dateInput = container.querySelector('#sheet-date-input');
     const timeInput = container.querySelector('#sheet-time-input');
     const errorEl = container.querySelector('#sheet-error-msg');
+    const saveBtn = container.querySelector('#sheet-save-btn');
     const deleteBtn = container.querySelector('#sheet-delete-btn');
 
     // Focus synchronously inside user gesture so mobile keyboard opens immediately.
@@ -223,6 +279,16 @@ export function createEventSheet(container, handlers) {
     if (mode === 'edit' && titleInput.value) {
       const len = titleInput.value.length;
       titleInput.setSelectionRange(len, len);
+    }
+
+    // Load existing photo preview if editing an event with a photo
+    if (existingPhotoId && photoUrlStore) {
+      photoUrlStore.getUrl(existingPhotoId).then((url) => {
+        if (url && isOpen && existingPhotoId && !newCompressedPhoto) {
+          photoImg.src = url;
+          photoPreviewBox.hidden = false;
+        }
+      });
     }
 
     const showError = (msg) => {
@@ -236,6 +302,50 @@ export function createEventSheet(container, handlers) {
     };
 
     titleInput.addEventListener('input', clearError);
+
+    photoInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      photoInput.value = '';
+      if (!file) return;
+
+      clearError();
+      isCompressing = true;
+      saveBtn.disabled = true;
+      photoPreviewBox.hidden = false;
+      photoStatusEl.textContent = i18n.t('sheet.compressingPhoto');
+
+      try {
+        const compressed = await compressImageFile(file);
+        if (!isOpen) return;
+        revokeTempPreview();
+        newCompressedPhoto = compressed;
+        existingPhotoId = null;
+        previewObjectUrl = URL.createObjectURL(compressed.blob);
+        photoImg.src = previewObjectUrl;
+        const kb = Math.max(1, Math.round(compressed.sizeBytes / 1024));
+        photoStatusEl.textContent = `${compressed.width}×${compressed.height} · ${kb} KB`;
+        cameraBtn.classList.add('is-active');
+      } catch {
+        if (!newCompressedPhoto && !existingPhotoId) {
+          photoPreviewBox.hidden = true;
+        }
+        photoStatusEl.textContent = '';
+        showError(i18n.t('sheet.photoError'));
+      } finally {
+        isCompressing = false;
+        saveBtn.disabled = false;
+      }
+    });
+
+    photoRemoveBtn.addEventListener('click', () => {
+      revokeTempPreview();
+      newCompressedPhoto = null;
+      existingPhotoId = null;
+      photoImg.removeAttribute('src');
+      photoStatusEl.textContent = '';
+      photoPreviewBox.hidden = true;
+      cameraBtn.classList.remove('is-active');
+    });
 
     starBtn.addEventListener('click', () => {
       isImportant = !isImportant;
@@ -281,8 +391,11 @@ export function createEventSheet(container, handlers) {
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (isCompressing) return;
+
       const title = titleInput.value.trim();
-      if (!title) {
+      const hasPhoto = Boolean(newCompressedPhoto || existingPhotoId);
+      if (!title && !hasPhoto) {
         showError(i18n.t('sheet.validationEmpty'));
         titleInput.focus();
         return;
@@ -312,6 +425,8 @@ export function createEventSheet(container, handlers) {
         mode: currentMode,
         id: editingId,
         payload,
+        newCompressedPhoto,
+        keepExistingPhotoId: existingPhotoId,
       });
       close();
     });

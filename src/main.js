@@ -1,12 +1,14 @@
 import { THEME_MODES, VIEWS } from './config/constants.js';
+import { generateEventId } from './domain/event.js';
 import { i18n } from './i18n/index.js';
 import { EventService } from './services/eventService.js';
 import { SettingsService } from './services/settingsService.js';
 import { SupabaseSyncService } from './services/supabaseSyncService.js';
 import {
-  createBackupPayload,
+  createZipBackupBytes,
   mergeBackupIntoStorage,
   parseAndValidateBackup,
+  parseAndValidateZipBackup,
 } from './storage/backupService.js';
 import {
   getStorageStatus,
@@ -19,10 +21,12 @@ import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
 import { createEventSheet } from './ui/components/EventSheet.js';
 import { renderHeader } from './ui/components/Header.js';
 import { createNamePromptModal } from './ui/components/NamePromptModal.js';
+import { createPhotoLightbox } from './ui/components/PhotoLightbox.js';
 import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
 import { createToastManager } from './ui/components/Toast.js';
 import { ICONS } from './ui/icons.js';
 import { createAppStore } from './ui/state.js';
+import { createPhotoUrlStore } from './ui/utils/photoUrls.js';
 import { renderDayView } from './ui/views/DayView.js';
 import { renderMonthView } from './ui/views/MonthView.js';
 import { renderSettingsView } from './ui/views/SettingsView.js';
@@ -44,8 +48,7 @@ function applyThemeToDocument(theme) {
   }
 }
 
-function downloadJsonFile(filename, dataObj) {
-  const blob = new Blob([JSON.stringify(dataObj, null, 2)], { type: 'application/json' });
+function downloadBlobFile(filename, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -53,7 +56,7 @@ function downloadJsonFile(filename, dataObj) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 async function registerServiceWorker() {
@@ -73,6 +76,7 @@ async function bootstrap() {
   const settingsService = new SettingsService(storage);
   const syncService = new SupabaseSyncService(storage);
   const eventService = new EventService(storage, syncService);
+  const photoUrlStore = createPhotoUrlStore(storage);
   const store = createAppStore();
 
   const headerEl = document.getElementById('app-header');
@@ -83,6 +87,7 @@ async function bootstrap() {
   const sheetRoot = document.getElementById('sheet-root');
   const authRoot = document.getElementById('auth-root');
   const nameRoot = document.getElementById('name-root');
+  const lightboxRoot = document.getElementById('lightbox-root');
   const confirmRoot = document.getElementById('confirm-root');
   const toastRoot = document.getElementById('toast-root');
 
@@ -91,6 +96,7 @@ async function bootstrap() {
 
   const toast = createToastManager(toastRoot);
   const confirmDialog = createConfirmDialog(confirmRoot);
+  const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore);
 
   const nameModal = createNamePromptModal(nameRoot, {
     onSaveName: async (fullName) => {
@@ -106,14 +112,22 @@ async function bootstrap() {
   }
 
   async function refreshAllState() {
-    const [events, storageStatus, authStatus, profileName] = await Promise.all([
+    const [events, storageStatus, photosStats, authStatus, profileName] = await Promise.all([
       eventService.getAllEvents(),
       getStorageStatus(),
+      storage.getPhotosStats(),
       syncService.getAuthStatus(),
       syncService.getProfileName(),
     ]);
     const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
-    store.setState({ events, storageStatus, authStatus, profileName, showBackupReminder });
+    store.setState({
+      events,
+      storageStatus,
+      photosStats,
+      authStatus,
+      profileName,
+      showBackupReminder,
+    });
     return { authStatus, profileName };
   }
 
@@ -170,10 +184,13 @@ async function bootstrap() {
 
   async function handleExportBackup() {
     try {
-      const events = await eventService.getAllEvents();
-      const payload = createBackupPayload(events, settingsService.getSettings());
-      const filename = `khatwa-backup-${getTodayKey()}.json`;
-      downloadJsonFile(filename, payload);
+      const [events, photos] = await Promise.all([
+        eventService.getAllEvents(),
+        storage.getAllPhotos(),
+      ]);
+      const zipBytes = await createZipBackupBytes(events, photos, settingsService.getSettings());
+      const filename = `khatwa-backup-${getTodayKey()}.zip`;
+      downloadBlobFile(filename, new Blob([zipBytes], { type: 'application/zip' }));
 
       await settingsService.recordBackupExported();
       store.setState({
@@ -188,17 +205,26 @@ async function bootstrap() {
 
   async function handleImportBackup(file) {
     try {
-      const text = await file.text();
-      const validated = parseAndValidateBackup(text);
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const isZip =
+        file.name.toLowerCase().endsWith('.zip') ||
+        (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b);
+
+      const validated = isZip
+        ? await parseAndValidateZipBackup(bytes)
+        : parseAndValidateBackup(new TextDecoder().decode(bytes));
+
       const result = await mergeBackupIntoStorage(storage, validated);
       await refreshAllState();
       toast.show({
         message: i18n.t('toast.imported', {
           added: result.addedCount,
+          photos: result.addedPhotosCount || 0,
           skipped: result.skippedCount,
         }),
         type: 'success',
-        durationMs: 5000,
+        durationMs: 5500,
       });
       if (store.getState().authStatus?.authenticated) {
         syncService.scheduleSync(300);
@@ -214,7 +240,9 @@ async function bootstrap() {
 
     const confirmed = await confirmDialog.ask({
       title: i18n.t('confirm.deleteTitle'),
-      message: i18n.t('confirm.deleteMessage', { title: target.title }),
+      message: i18n.t('confirm.deleteMessage', {
+        title: target.title || i18n.t('dayView.photoOnlyTitle'),
+      }),
       confirmText: i18n.t('confirm.confirmDelete'),
       cancelText: i18n.t('confirm.cancel'),
       danger: true,
@@ -240,15 +268,34 @@ async function bootstrap() {
     return true;
   }
 
-  const eventSheet = createEventSheet(sheetRoot, {
-    onSubmit: async ({ mode, id, payload }) => {
+  const eventSheet = createEventSheet(sheetRoot, photoUrlStore, {
+    onSubmit: async ({ mode, id, payload, newCompressedPhoto, keepExistingPhotoId }) => {
       try {
+        let finalPhotoId = keepExistingPhotoId || null;
+
+        if (newCompressedPhoto) {
+          finalPhotoId = generateEventId();
+          await storage.putPhoto({
+            id: finalPhotoId,
+            blob: newCompressedPhoto.blob,
+            mimeType: newCompressedPhoto.mimeType,
+            width: newCompressedPhoto.width,
+            height: newCompressedPhoto.height,
+            sizeBytes: newCompressedPhoto.sizeBytes,
+            createdAt: new Date().toISOString(),
+          });
+          photoUrlStore.setUrlFromBlob(finalPhotoId, newCompressedPhoto.blob);
+        }
+
+        const nextPayload = { ...payload, photoId: finalPhotoId };
+
         if (mode === 'edit' && id) {
-          await eventService.updateEvent(id, payload);
+          await eventService.updateEvent(id, nextPayload);
+          await eventService.cleanupOrphanedPhotos();
           await refreshAllState();
           toast.show({ message: i18n.t('toast.updated'), type: 'success' });
         } else {
-          await eventService.addEvent(payload);
+          await eventService.addEvent(nextPayload);
           await refreshAllState();
           toast.show({ message: i18n.t('toast.saved'), type: 'success' });
         }
@@ -318,12 +365,16 @@ async function bootstrap() {
 
     switch (state.activeView) {
       case VIEWS.DAY:
-        renderDayView(mainEl, state, eventService, {
+        renderDayView(mainEl, state, eventService, photoUrlStore, {
           onShiftDay: (delta) =>
             store.setState({ selectedDateKey: addDays(state.selectedDateKey, delta) }),
           onSelectDay: (dateKey) => store.setState({ selectedDateKey: dateKey }),
           onOpenAdd: (dateKey) => openAddSheet(dateKey),
           onOpenEdit: openEditSheet,
+          onOpenPhoto: (eventId, photoId) => {
+            const evt = state.events.find((e) => e.id === eventId);
+            lightbox.open(photoId, evt?.title || '');
+          },
           onToggleStar: async (id) => {
             await eventService.toggleImportant(id);
             await refreshAllState();
@@ -333,7 +384,7 @@ async function bootstrap() {
         break;
 
       case VIEWS.WEEK:
-        renderWeekView(mainEl, state, eventService, {
+        renderWeekView(mainEl, state, eventService, photoUrlStore, {
           onShiftWeek: (deltaWeeks) =>
             store.setState({ weekStartKey: addDays(state.weekStartKey, deltaWeeks * 7) }),
           onResetWeek: () =>
@@ -343,7 +394,7 @@ async function bootstrap() {
         break;
 
       case VIEWS.MONTH:
-        renderMonthView(mainEl, state, eventService, {
+        renderMonthView(mainEl, state, eventService, photoUrlStore, {
           onShiftMonth: (deltaMonths) =>
             store.setState({
               monthCursor: addMonths(
@@ -440,7 +491,7 @@ async function bootstrap() {
     syncService.initAuthListener().then(() => syncService.scheduleSync(300));
   });
 
-  // Load initial settings, request persistent storage, fetch events, and initialize auth/sync
+  // Load initial settings, clean up orphaned photos, request persistent storage, and initialize auth/sync
   const loadedSettings = await settingsService.load();
   i18n.setLocale(loadedSettings.locale);
   document.documentElement.lang = i18n.getLocale();
@@ -448,10 +499,13 @@ async function bootstrap() {
   applyThemeToDocument(loadedSettings.theme);
 
   await requestPersistentStorage();
+  await eventService.cleanupOrphanedPhotos();
   await syncService.initAuthListener();
-  const [events, storageStatus, authStatus, profileName] = await Promise.all([
+
+  const [events, storageStatus, photosStats, authStatus, profileName] = await Promise.all([
     eventService.getAllEvents(),
     getStorageStatus(),
+    storage.getPhotosStats(),
     syncService.getAuthStatus(),
     syncService.getProfileName(),
   ]);
@@ -460,6 +514,7 @@ async function bootstrap() {
     settings: loadedSettings,
     events,
     storageStatus,
+    photosStats,
     authStatus,
     profileName,
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),

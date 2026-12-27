@@ -16,7 +16,7 @@ function toDbRow(evt, userId) {
   return {
     id: evt.id,
     user_id: userId,
-    title: evt.title,
+    title: evt.title && evt.title.trim() ? evt.title : '📷',
     category: evt.category,
     amount: evt.amount,
     date_key: evt.dateKey,
@@ -29,11 +29,18 @@ function toDbRow(evt, userId) {
   };
 }
 
-function fromDbRow(row) {
+function fromDbRow(row, localExisting = null) {
+  const preservePhotoId = localExisting?.photoId || null;
+  const title =
+    row.title === '📷' && preservePhotoId && localExisting?.title === ''
+      ? ''
+      : row.title;
+
   return createEvent({
     id: row.id,
     userId: row.user_id,
-    title: row.title,
+    title,
+    photoId: preservePhotoId,
     category: row.category,
     amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
     dateKey: row.date_key,
@@ -358,7 +365,7 @@ export class SupabaseSyncService extends SyncPort {
             continue;
           }
 
-          const remoteEvent = fromDbRow(row);
+          const remoteEvent = fromDbRow(row, local);
           if (!local) {
             await this.storage.putEvent(remoteEvent);
             pulledCount += 1;

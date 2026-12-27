@@ -1,6 +1,6 @@
 export const APP_NAME = 'Khatwa';
-export const APP_VERSION = '1.0.0';
-export const SCHEMA_VERSION = 1;
+export const APP_VERSION = '1.1.0';
+export const SCHEMA_VERSION = 2;
 
 export const CATEGORIES = Object.freeze([
   { id: 'work', colorVar: '--cat-work' },
@@ -28,10 +28,11 @@ export const VIEWS = Object.freeze({
 
 export const DB_CONFIG = Object.freeze({
   NAME: 'khatwa_db',
-  VERSION: 1,
+  VERSION: 2,
   STORES: {
     EVENTS: 'events',
     SETTINGS: 'settings',
+    PHOTOS: 'photos',
   },
 });
 
@@ -40,3 +41,6 @@ export const WEEK_START_DAY = 6; // Saturday (0=Sun ... 6=Sat)
 export const BACKUP_REMINDER_DAYS = 7;
 export const UNDO_DURATION_MS = 6000;
 export const MAX_QUICK_SUGGESTIONS = 5;
+
+export const PHOTO_MAX_DIMENSION = 1600;
+export const PHOTO_QUALITY = 0.82;
