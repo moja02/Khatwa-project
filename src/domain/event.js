@@ -84,6 +84,7 @@ export function createEvent(input) {
     deletedAt: typeof input?.deletedAt === 'string' ? input.deletedAt : null,
     userId: input?.userId ?? null,
     syncStatus: input?.syncStatus ?? 'local',
+    previouslySynced: Boolean(input?.previouslySynced || input?.syncStatus === 'synced'),
     version: Number.isInteger(input?.version) && input.version > 0 ? input.version : 1,
   };
 }
@@ -122,6 +123,7 @@ export function validateImportedEvent(raw) {
     deletedAt: null,
     userId: raw.userId ?? null,
     syncStatus: 'pending',
+    previouslySynced: Boolean(raw.previouslySynced),
     version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
   });
 }

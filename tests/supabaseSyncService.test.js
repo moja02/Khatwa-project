@@ -75,6 +75,7 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
         },
         select() {
           let gtFilter = null;
+          let isNullCol = null;
           const chain = {
             order() {
               return chain;
@@ -83,8 +84,15 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
               gtFilter = val;
               return chain;
             },
+            is(col, val) {
+              if (val === null) isNullCol = col;
+              return chain;
+            },
             then(resolve) {
               let data = Array.from(remoteRows.values());
+              if (isNullCol) {
+                data = data.filter((r) => r[isNullCol] === null || r[isNullCol] === undefined);
+              }
               if (gtFilter) {
                 data = data.filter((r) => r.updated_at > gtFilter);
               }
@@ -278,5 +286,103 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     assert.equal((await storage.getAllPhotos()).length, 0);
     assert.deepEqual(await storage.getAllSettings(), {});
     assert.equal((await syncService.getAuthStatus()).authenticated, false);
+  });
+
+  it('prevents >30-day offline devices from re-uploading or keeping purged deleted events visible', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const day0Iso = '2026-11-01T10:00:00.000Z';
+    const day20Iso = '2026-11-21T10:00:00.000Z';
+    const day34Iso = '2026-12-05T10:00:00.000Z';
+    const day35Ms = new Date('2026-12-06T10:00:00.000Z').getTime();
+
+    const purgedDeletedId = '55555555-5555-4555-8555-555555555555';
+    const purgedEditedOfflineId = '66666666-6666-4666-8666-666666666666';
+    const activeServerId = '77777777-7777-4777-8777-777777777777';
+    const brandNewOfflineId = '88888888-8888-4888-8888-888888888888';
+
+    // Device B local state after 35 days offline (pg_cron already purged the 2 deleted events on server)
+    const localPurgedSynced = createEvent({
+      id: purgedDeletedId,
+      userId,
+      title: 'حدث محذوف ومنظّف سحابياً',
+      dateKey: '2026-11-01',
+      time: '09:00',
+      createdAt: day0Iso,
+      updatedAt: day0Iso,
+      syncStatus: 'synced',
+      previouslySynced: true,
+    });
+
+    const localPurgedEdited = createEvent({
+      id: purgedEditedOfflineId,
+      userId,
+      title: 'عدّلته أوفلاين بعد حذفه من جهاز آخر',
+      dateKey: '2026-11-01',
+      time: '10:00',
+      createdAt: day0Iso,
+      updatedAt: day20Iso,
+      syncStatus: 'pending',
+      previouslySynced: true,
+    });
+
+    const localNewOffline = createEvent({
+      id: brandNewOfflineId,
+      userId,
+      title: 'حدث جديد أُنشئ أوفلاين في اليوم 34',
+      dateKey: '2026-12-05',
+      time: '14:00',
+      createdAt: day34Iso,
+      updatedAt: day34Iso,
+      syncStatus: 'pending',
+      previouslySynced: false,
+    });
+
+    const storage = new MemoryStorage(
+      [localPurgedSynced, localPurgedEdited, localNewOffline],
+      { [`supabase_last_sync_${userId}`]: day0Iso }
+    );
+
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      // Notice: purgedDeletedId and purgedEditedOfflineId DO NOT exist on the server anymore!
+      initialRemoteRows: [
+        {
+          id: activeServerId,
+          user_id: userId,
+          title: 'حدث نشط في السحابة',
+          category: 'work',
+          amount: null,
+          date_key: '2026-12-01',
+          event_time: '11:00',
+          event_timestamp: 1796122800000,
+          is_important: false,
+          version: 1,
+          deleted_at: null,
+          created_at: day20Iso,
+          updated_at: day20Iso,
+        },
+      ],
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    const eventService = new EventService(storage, syncService);
+
+    const res = await syncService.sync({ nowMs: day35Ms });
+    assert.equal(res.status, 'synced');
+    assert.equal(res.isStaleOffline, true);
+    assert.equal(res.purgedCount, 2);
+    assert.equal(res.pushedCount, 1); // ONLY brandNewOfflineId was pushed!
+    assert.equal(res.pulledCount, 1); // ONLY activeServerId was pulled!
+
+    // Verify local visible events: purged ones are GONE, active + brand new remain
+    const visibleEvents = await eventService.getAllEvents();
+    assert.deepEqual(
+      visibleEvents.map((e) => e.id).sort(),
+      [activeServerId, brandNewOfflineId].sort()
+    );
+
+    // Verify server remote rows: purged ones were NEVER resurrected/re-uploaded
+    const remoteIds = mockClient._getRemoteRows().map((r) => r.id).sort();
+    assert.deepEqual(remoteIds, [activeServerId, brandNewOfflineId].sort());
   });
 });

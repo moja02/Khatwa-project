@@ -72,6 +72,7 @@ export class EventService {
       ...input,
       userId: input?.userId ?? auth.userId ?? null,
       syncStatus: 'pending',
+      previouslySynced: Boolean(input?.previouslySynced),
       deletedAt: null,
     });
     await this.storage.putEvent(event);
@@ -92,6 +93,7 @@ export class EventService {
       updatedAt: new Date().toISOString(),
       deletedAt: patch.deletedAt !== undefined ? patch.deletedAt : existing.deletedAt,
       syncStatus: 'pending',
+      previouslySynced: Boolean(existing.previouslySynced || existing.syncStatus === 'synced'),
       version: (existing.version || 1) + 1,
     });
     await this.storage.putEvent(updated);
@@ -111,12 +113,13 @@ export class EventService {
     const existing = await this.storage.getEvent(id);
     if (!existing) return null;
 
-    if (existing.syncStatus === 'synced' || existing.userId) {
+    if (existing.syncStatus === 'synced' || existing.previouslySynced || existing.userId) {
       const tombstone = {
         ...existing,
         deletedAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         syncStatus: 'deleted',
+        previouslySynced: Boolean(existing.previouslySynced || existing.syncStatus === 'synced'),
         version: (existing.version || 1) + 1,
       };
       await this.storage.putEvent(tombstone);
@@ -135,6 +138,7 @@ export class EventService {
       ...snapshot,
       deletedAt: null,
       syncStatus: 'pending',
+      previouslySynced: Boolean(snapshot.previouslySynced || snapshot.syncStatus === 'synced'),
       updatedAt: new Date().toISOString(),
       version: (snapshot.version || 1) + 1,
     });

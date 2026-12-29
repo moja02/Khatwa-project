@@ -5,6 +5,8 @@ import { SyncPort } from './syncPort.js';
 const LAST_SYNC_KEY_PREFIX = 'supabase_last_sync_';
 const PROFILE_NAME_KEY_PREFIX = 'profile_name_';
 const PROFILE_PENDING_KEY_PREFIX = 'profile_pending_';
+export const TOMBSTONE_STALE_DAYS = 29;
+const TOMBSTONE_STALE_MS = TOMBSTONE_STALE_DAYS * 24 * 60 * 60 * 1000;
 
 export function extractFirstName(fullName) {
   const clean = typeof fullName === 'string' ? fullName.trim() : '';
@@ -51,6 +53,7 @@ function fromDbRow(row, localExisting = null) {
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at || null,
     syncStatus: 'synced',
+    previouslySynced: true,
   });
 }
 
@@ -285,29 +288,130 @@ export class SupabaseSyncService extends SyncPort {
     this.scheduleSync(600);
   }
 
-  async sync() {
+  async sync({ nowMs = Date.now() } = {}) {
     if (this.syncInFlight) return this.syncInFlight;
 
     this.syncInFlight = (async () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        return { status: 'offline', pushedCount: 0, pulledCount: 0 };
+        return { status: 'offline', pushedCount: 0, pulledCount: 0, purgedCount: 0 };
       }
 
       const auth = await this.getAuthStatus();
       if (!auth.authenticated || !auth.userId) {
-        return { status: 'unauthenticated', pushedCount: 0, pulledCount: 0 };
+        return { status: 'unauthenticated', pushedCount: 0, pulledCount: 0, purgedCount: 0 };
       }
 
       const client = await this.clientProvider();
       if (!client) {
-        return { status: 'offline', pushedCount: 0, pulledCount: 0 };
+        return { status: 'offline', pushedCount: 0, pulledCount: 0, purgedCount: 0 };
       }
 
       const userId = auth.userId;
       this.emit({ type: 'sync', state: 'syncing' });
 
       try {
-        // 1. Push local pending/unclaimed/deleted records
+        const syncKey = `${LAST_SYNC_KEY_PREFIX}${userId}`;
+        const lastSyncAt = await this.storage.getSetting(syncKey);
+        const lastSyncMs = lastSyncAt ? new Date(lastSyncAt).getTime() : NaN;
+        const isStaleOffline =
+          Boolean(lastSyncAt) &&
+          Number.isFinite(lastSyncMs) &&
+          nowMs - lastSyncMs >= TOMBSTONE_STALE_MS;
+
+        let pulledCount = 0;
+        let purgedCount = 0;
+        let maxUpdatedAt = lastSyncAt || null;
+
+        if (isStaleOffline) {
+          // Device was offline >= 29 days: pg_cron may have permanently purged old tombstones.
+          // Full active reconcile BEFORE pushing so deleted events are neither kept visible nor re-uploaded.
+          const { data: activeRows, error: activeErr } = await client
+            .from('events')
+            .select('*')
+            .is('deleted_at', null)
+            .order('updated_at', { ascending: true });
+          if (activeErr) throw activeErr;
+
+          const remoteActiveIds = new Set((activeRows || []).map((r) => r.id));
+          const localSnapshot = await this.storage.getAllEvents();
+
+          for (const evt of localSnapshot) {
+            if (evt.userId !== userId) continue;
+            const knownToServer =
+              evt.syncStatus === 'synced' ||
+              evt.previouslySynced === true ||
+              evt.syncStatus === 'deleted' ||
+              (lastSyncAt && evt.createdAt <= lastSyncAt);
+
+            if (knownToServer && !remoteActiveIds.has(evt.id)) {
+              await this.storage.deleteEvent(evt.id);
+              purgedCount += 1;
+            }
+          }
+
+          for (const row of activeRows || []) {
+            if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
+              maxUpdatedAt = row.updated_at;
+            }
+            const local = await this.storage.getEvent(row.id);
+            const remoteEvent = fromDbRow(row, local);
+            if (!local) {
+              await this.storage.putEvent(remoteEvent);
+              pulledCount += 1;
+            } else if (
+              local.syncStatus !== 'pending' &&
+              local.syncStatus !== 'deleted' &&
+              row.updated_at >= local.updatedAt
+            ) {
+              await this.storage.putEvent(remoteEvent);
+              pulledCount += 1;
+            }
+          }
+        } else {
+          // Normal incremental pull (< 29 days offline) before push
+          let query = client
+            .from('events')
+            .select('*')
+            .order('updated_at', { ascending: true });
+
+          if (lastSyncAt) {
+            query = query.gt('updated_at', lastSyncAt);
+          }
+
+          const { data: remoteRows, error: pullErr } = await query;
+          if (pullErr) throw pullErr;
+
+          for (const row of remoteRows || []) {
+            if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
+              maxUpdatedAt = row.updated_at;
+            }
+
+            const local = await this.storage.getEvent(row.id);
+
+            if (row.deleted_at) {
+              if (local && (local.syncStatus !== 'pending' || row.updated_at >= local.updatedAt)) {
+                await this.storage.deleteEvent(row.id);
+                pulledCount += 1;
+              }
+              continue;
+            }
+
+            const remoteEvent = fromDbRow(row, local);
+            if (!local) {
+              await this.storage.putEvent(remoteEvent);
+              pulledCount += 1;
+            } else if (
+              local.syncStatus !== 'pending' &&
+              local.syncStatus !== 'deleted' &&
+              row.updated_at >= local.updatedAt
+            ) {
+              await this.storage.putEvent(remoteEvent);
+              pulledCount += 1;
+            }
+          }
+        }
+
+        // Push local pending/unclaimed/deleted records (stale deleted ones already pruned above)
         const allLocal = await this.storage.getAllEvents();
         const toPush = [];
 
@@ -334,7 +438,6 @@ export class SupabaseSyncService extends SyncPort {
         }
 
         let pushedCount = 0;
-        const pushedIds = new Set();
         if (toPush.length > 0) {
           const rows = toPush.map((evt) => toDbRow(evt, userId));
           const { error: upsertErr } = await client
@@ -343,7 +446,6 @@ export class SupabaseSyncService extends SyncPort {
           if (upsertErr) throw upsertErr;
 
           for (const evt of toPush) {
-            pushedIds.add(evt.id);
             if (evt.deletedAt) {
               await this.storage.deleteEvent(evt.id);
             } else {
@@ -351,61 +453,15 @@ export class SupabaseSyncService extends SyncPort {
                 ...evt,
                 userId,
                 syncStatus: 'synced',
+                previouslySynced: true,
               });
             }
           }
           pushedCount = toPush.length;
         }
 
-        // 2. Pull remote changes incrementally
-        const syncKey = `${LAST_SYNC_KEY_PREFIX}${userId}`;
-        const lastSyncAt = await this.storage.getSetting(syncKey);
-
-        let query = client
-          .from('events')
-          .select('*')
-          .order('updated_at', { ascending: true });
-
-        if (lastSyncAt) {
-          query = query.gt('updated_at', lastSyncAt);
-        }
-
-        const { data: remoteRows, error: pullErr } = await query;
-        if (pullErr) throw pullErr;
-
-        let pulledCount = 0;
-        let maxUpdatedAt = lastSyncAt || null;
-
-        for (const row of remoteRows || []) {
-          if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
-            maxUpdatedAt = row.updated_at;
-          }
-
-          if (pushedIds.has(row.id)) {
-            continue;
-          }
-
-          const local = await this.storage.getEvent(row.id);
-
-          if (row.deleted_at) {
-            if (local && (local.syncStatus !== 'pending' || row.updated_at >= local.updatedAt)) {
-              await this.storage.deleteEvent(row.id);
-              pulledCount += 1;
-            }
-            continue;
-          }
-
-          const remoteEvent = fromDbRow(row, local);
-          if (!local) {
-            await this.storage.putEvent(remoteEvent);
-            pulledCount += 1;
-          } else if (local.syncStatus !== 'pending' && row.updated_at >= local.updatedAt) {
-            await this.storage.putEvent(remoteEvent);
-            pulledCount += 1;
-          }
-        }
-
-        const syncedAt = maxUpdatedAt || new Date().toISOString();
+        const nowIso = new Date(nowMs).toISOString();
+        const syncedAt = maxUpdatedAt && maxUpdatedAt > nowIso ? maxUpdatedAt : nowIso;
         await this.storage.setSetting(syncKey, syncedAt);
 
         // Sync pending profile name if saved offline
@@ -424,6 +480,8 @@ export class SupabaseSyncService extends SyncPort {
           status: 'synced',
           pushedCount,
           pulledCount,
+          purgedCount,
+          isStaleOffline,
           syncedAt,
         };
         this.emit({ type: 'sync', state: 'idle', result });
