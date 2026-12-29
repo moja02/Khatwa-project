@@ -7,9 +7,70 @@ import { MemoryStorage } from '../src/storage/storagePort.js';
 import {
   buildSpotlightClipPath,
   computeTourBubblePosition,
+  createTourLauncher,
   getPaddedCutoutRect,
   TOUR_STEPS,
 } from '../src/ui/components/SpotlightTour.js';
+
+function createTourHarness({ storage, initialAuth = { authenticated: false, userId: null } }) {
+  const settingsService = new SettingsService(storage);
+  let state = {
+    activeView: VIEWS.DAY,
+    authStatus: initialAuth,
+    settings: {}, // Deliberately starts empty (unloaded), matching createAppStore()
+  };
+  let tourOpen = false;
+  let shownCount = 0;
+  let blockingModal = false;
+
+  const spotlightTour = {
+    isOpen: () => tourOpen,
+    async start() {
+      tourOpen = true;
+      shownCount += 1;
+      // Mirrors onShow firing immediately when Step 1 is displayed (even before Skip/Finish!)
+      await settingsService.setTourCompleted(true);
+      state = { ...state, settings: settingsService.getSettings() };
+    },
+    closeWithoutClickingFinish() {
+      // Simulates closing app or refreshing page mid-tour
+      tourOpen = false;
+    },
+  };
+
+  const launcher = createTourLauncher({
+    spotlightTour,
+    settingsService,
+    getState: () => state,
+    setSettingsState: (settings) => {
+      state = { ...state, settings };
+    },
+    hasBlockingModalOpen: () => blockingModal,
+  });
+
+  return {
+    settingsService,
+    launcher,
+    spotlightTour,
+    getShownCount: () => shownCount,
+    setBlockingModal: (v) => {
+      blockingModal = v;
+    },
+    async finishBootstrapLoad(authStatus = initialAuth) {
+      const ownerId = authStatus.authenticated ? authStatus.userId : null;
+      const loaded = await settingsService.load(ownerId);
+      state = { ...state, authStatus, settings: loaded };
+      launcher.markScopeReady(authStatus);
+    },
+    async switchAccount(nextAuthStatus) {
+      launcher.markLoadingScope();
+      const ownerId = nextAuthStatus.authenticated ? nextAuthStatus.userId : null;
+      const loaded = await settingsService.load(ownerId);
+      state = { ...state, authStatus: nextAuthStatus, settings: loaded };
+      launcher.markScopeReady(nextAuthStatus);
+    },
+  };
+}
 
 describe('SpotlightTour geometry, steps & per-user auto-start state', () => {
   it('defines the 5 required steps with valid selectors, views, and concise Arabic copy', () => {
@@ -90,5 +151,74 @@ describe('SpotlightTour geometry, steps & per-user auto-start state', () => {
     // Account B still sees it on their first login
     const userBSettings = await settingsService.load('user-b-uuid');
     assert.equal(userBSettings.tourCompleted, false);
+  });
+
+  it('never starts before session & settings load, persists immediately on show across refreshes/reopens/offline, and isolates across two accounts', async () => {
+    const sharedStorage = new MemoryStorage();
+    const userA = { authenticated: true, userId: 'user-a-111', email: 'a@khatwa.app' };
+    const userB = { authenticated: true, userId: 'user-b-222', email: 'b@khatwa.app' };
+
+    // --- Cycle 1: First open (Account A) ---
+    const app1 = createTourHarness({ storage: sharedStorage, initialAuth: userA });
+
+    // Even if auth listener fires BEFORE session & settings finish loading -> blocked!
+    assert.equal(await app1.launcher.maybeStart(), false);
+    assert.equal(app1.getShownCount(), 0);
+
+    // Complete bootstrap session + settings load -> shows once and saves immediately on show
+    await app1.finishBootstrapLoad(userA);
+    assert.equal(await app1.launcher.maybeStart(), true);
+    assert.equal(app1.getShownCount(), 1);
+    assert.equal(await sharedStorage.getSetting('scope::user-a-111::tourCompleted'), true);
+
+    // Simulate closing/refreshing mid-tour WITHOUT clicking Skip or Finish
+    app1.spotlightTour.closeWithoutClickingFinish();
+
+    // --- Cycle 2: Multiple page reloads (same Account A) ---
+    for (let reload = 1; reload <= 3; reload++) {
+      const reloadedApp = createTourHarness({ storage: sharedStorage, initialAuth: userA });
+      await reloadedApp.finishBootstrapLoad(userA);
+      assert.equal(await reloadedApp.launcher.maybeStart(), false);
+      assert.equal(reloadedApp.getShownCount(), 0);
+    }
+
+    // --- Cycle 3: Close app and reopen completely OFFLINE ---
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: false },
+      configurable: true,
+    });
+    try {
+      const offlineApp = createTourHarness({ storage: sharedStorage, initialAuth: userA });
+      assert.equal(await offlineApp.launcher.maybeStart(), false); // Still blocked before load
+      await offlineApp.finishBootstrapLoad(userA);
+      assert.equal(await offlineApp.launcher.maybeStart(), false); // Never re-appears offline!
+      assert.equal(offlineApp.getShownCount(), 0);
+
+      // Replay in Settings still works offline
+      assert.equal(await offlineApp.launcher.replay(), true);
+      assert.equal(offlineApp.getShownCount(), 1);
+      offlineApp.spotlightTour.closeWithoutClickingFinish();
+
+      // --- Cycle 4: Switch from Account A -> Account B -> reload B -> back to Account A ---
+      // Account B sees tour once on first sign-in
+      await offlineApp.switchAccount(userB);
+      assert.equal(await offlineApp.launcher.maybeStart(), true);
+      assert.equal(offlineApp.getShownCount(), 2);
+      assert.equal(await sharedStorage.getSetting('scope::user-b-222::tourCompleted'), true);
+      offlineApp.spotlightTour.closeWithoutClickingFinish();
+
+      // Reload as B -> does NOT show again
+      const reloadedB = createTourHarness({ storage: sharedStorage, initialAuth: userB });
+      await reloadedB.finishBootstrapLoad(userB);
+      assert.equal(await reloadedB.launcher.maybeStart(), false);
+      assert.equal(reloadedB.getShownCount(), 0);
+
+      // Switch back to Account A -> does NOT show again
+      await reloadedB.switchAccount(userA);
+      assert.equal(await reloadedB.launcher.maybeStart(), false);
+      assert.equal(reloadedB.getShownCount(), 0);
+    } finally {
+      delete globalThis.navigator;
+    }
   });
 });

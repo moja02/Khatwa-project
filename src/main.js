@@ -24,7 +24,7 @@ import { renderHeader } from './ui/components/Header.js';
 import { createNamePromptModal } from './ui/components/NamePromptModal.js';
 import { createPhotoLightbox } from './ui/components/PhotoLightbox.js';
 import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
-import { createSpotlightTour } from './ui/components/SpotlightTour.js';
+import { createSpotlightTour, createTourLauncher } from './ui/components/SpotlightTour.js';
 import { createToastManager } from './ui/components/Toast.js';
 import { ICONS } from './ui/icons.js';
 import { createAppStore } from './ui/state.js';
@@ -102,16 +102,19 @@ async function bootstrap() {
   const confirmDialog = createConfirmDialog(confirmRoot);
   const cameraModal = createCameraCaptureModal(cameraRoot);
   const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore, storage);
+  const markTourSeen = async () => {
+    await settingsService.setTourCompleted(true);
+    store.setState({ settings: settingsService.getSettings() });
+  };
+
   const spotlightTour = createSpotlightTour(tourRoot, {
     onEnsureView: async (view) => {
       if (store.getState().activeView !== view) {
         store.setState({ activeView: view });
       }
     },
-    onComplete: async () => {
-      await settingsService.setTourCompleted(true);
-      store.setState({ settings: settingsService.getSettings() });
-    },
+    onShow: markTourSeen,
+    onComplete: markTourSeen,
   });
 
   const nameModal = createNamePromptModal(nameRoot, {
@@ -120,13 +123,13 @@ async function bootstrap() {
       store.setState({ profileName: saved });
       setTimeout(async () => {
         await maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
-        maybeStartSpotlightTour();
+        await maybeStartSpotlightTour();
       }, 0);
     },
     onDismiss: () => {
       setTimeout(async () => {
         await maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
-        maybeStartSpotlightTour();
+        await maybeStartSpotlightTour();
       }, 0);
     },
   });
@@ -153,10 +156,16 @@ async function bootstrap() {
     );
   }
 
-  function maybeStartSpotlightTour() {
-    if (spotlightTour.isOpen() || hasBlockingModalOpen()) return;
-    if (store.getState().settings?.tourCompleted) return;
-    spotlightTour.start({ currentView: store.getState().activeView }).catch(() => {});
+  const tourLauncher = createTourLauncher({
+    spotlightTour,
+    settingsService,
+    getState: () => store.getState(),
+    setSettingsState: (settings) => store.setState({ settings }),
+    hasBlockingModalOpen,
+  });
+
+  async function maybeStartSpotlightTour() {
+    await tourLauncher.maybeStart().catch(() => false);
   }
 
   async function syncScope(authStatus) {
@@ -166,12 +175,14 @@ async function bootstrap() {
     if (ownerChanged) {
       photoUrlStore.revokeAll();
       activeOwnerId = nextOwnerId;
+      tourLauncher.markLoadingScope();
     }
     eventService.setActiveUserId(nextOwnerId);
     if (ownerChanged) {
       const scopedSettings = await settingsService.load(nextOwnerId);
       applyThemeToDocument(scopedSettings.theme);
       store.setState({ settings: scopedSettings });
+      tourLauncher.markScopeReady(authStatus);
     }
     return nextOwnerId;
   }
@@ -642,7 +653,7 @@ async function bootstrap() {
             store.setState({ installPromptEvent: null });
           },
           onReplayTour: () => {
-            spotlightTour.start({ currentView: store.getState().activeView }).catch(() => {});
+            tourLauncher.replay().catch(() => {});
           },
         });
         break;
@@ -671,11 +682,10 @@ async function bootstrap() {
     syncService.initAuthListener().then(() => syncService.scheduleSync(300));
   });
 
-  // Migrate legacy photo ownership safely, request persistent storage, and initialize auth/sync
+  // Migrate legacy photo ownership safely, request persistent storage, and load session + scoped settings FIRST
   await storage.migrateLegacyOwnership();
   await requestPersistentStorage();
   await eventService.cleanupOrphanedPhotos();
-  await syncService.initAuthListener();
 
   const initialAuth = await syncService.getAuthStatus();
   const initialOwnerId =
@@ -706,13 +716,17 @@ async function bootstrap() {
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
   });
 
+  // Mark session and settings ready BEFORE subscribing to live auth events so INITIAL_SESSION cannot race
+  tourLauncher.markScopeReady(initialAuth);
+  await syncService.initAuthListener();
+
   if (initialAuth.authenticated) {
     maybePromptForName(initialAuth, profileName);
     await maybePromptLinkGuestData(initialAuth);
     syncService.scheduleSync(200);
   }
 
-  setTimeout(maybeStartSpotlightTour, 50);
+  await maybeStartSpotlightTour();
 
   registerServiceWorker();
 }

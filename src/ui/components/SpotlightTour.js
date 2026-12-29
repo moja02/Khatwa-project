@@ -149,11 +149,70 @@ export function computeTourBubblePosition(targetRect, bubbleSize, viewport) {
   return { left, top, placement, arrowLeft };
 }
 
+export function createTourLauncher({
+  spotlightTour,
+  settingsService,
+  getState,
+  setSettingsState,
+  hasBlockingModalOpen,
+}) {
+  let sessionAndSettingsReady = false;
+  let loadedOwnerKey = undefined;
+  let launchInFlight = false;
+
+  function resolveOwnerKey(authStatus) {
+    return authStatus?.authenticated && authStatus?.userId ? authStatus.userId : 'guest';
+  }
+
+  return {
+    markLoadingScope() {
+      loadedOwnerKey = undefined;
+    },
+    markScopeReady(authStatus) {
+      sessionAndSettingsReady = true;
+      loadedOwnerKey = resolveOwnerKey(authStatus);
+    },
+    isReadyToAutoStart() {
+      if (!sessionAndSettingsReady || launchInFlight || spotlightTour.isOpen()) return false;
+      if (hasBlockingModalOpen()) return false;
+      const state = getState();
+      const expectedKey = resolveOwnerKey(state.authStatus);
+      if (loadedOwnerKey !== expectedKey) return false;
+      return state.settings?.tourCompleted === false;
+    },
+    async maybeStart() {
+      if (!this.isReadyToAutoStart()) return false;
+      launchInFlight = true;
+      try {
+        await spotlightTour.start({ currentView: getState().activeView });
+        return true;
+      } finally {
+        launchInFlight = false;
+      }
+    },
+    async replay() {
+      if (spotlightTour.isOpen() || launchInFlight) return false;
+      launchInFlight = true;
+      try {
+        await spotlightTour.start({ currentView: getState().activeView });
+        return true;
+      } finally {
+        launchInFlight = false;
+      }
+    },
+    async markShown() {
+      await settingsService.setTourCompleted(true);
+      setSettingsState(settingsService.getSettings());
+    },
+  };
+}
+
 export function createSpotlightTour(container, handlers) {
   let active = false;
   let stepIndex = 0;
   let returnView = VIEWS.DAY;
   let renderToken = 0;
+  let shownNotified = false;
   let keyDownHandler = null;
   let repositionHandler = null;
 
@@ -283,6 +342,10 @@ export function createSpotlightTour(container, handlers) {
 
     renderBubble();
     updateGeometry();
+    if (!shownNotified) {
+      shownNotified = true;
+      await handlers.onShow?.();
+    }
     container.querySelector('#tour-next-btn')?.focus({ preventScroll: true });
   }
 
@@ -318,6 +381,7 @@ export function createSpotlightTour(container, handlers) {
   async function start({ currentView = VIEWS.DAY } = {}) {
     if (active) return;
     active = true;
+    shownNotified = false;
     returnView = currentView;
 
     container.hidden = false;
