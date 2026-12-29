@@ -152,13 +152,46 @@ export class IndexedDbStorage extends StoragePort {
     });
   }
 
-  async getPhotosStats() {
+  async getPhotosStats(ownerId = undefined) {
     const photos = await this.getAllPhotos();
+    let count = 0;
     let totalBytes = 0;
     for (const p of photos) {
+      if (ownerId !== undefined && (p.userId ?? null) !== (ownerId ?? null)) {
+        continue;
+      }
+      count += 1;
       totalBytes += p.sizeBytes || p.blob?.size || 0;
     }
-    return { count: photos.length, totalBytes };
+    return { count, totalBytes };
+  }
+
+  async migrateLegacyOwnership() {
+    const done = await this.getSetting('legacy_photo_ownership_v1');
+    if (done) return;
+
+    const [events, photos] = await Promise.all([
+      this.getAllEvents(),
+      this.getAllPhotos(),
+    ]);
+
+    const photoOwnerMap = new Map();
+    for (const evt of events) {
+      if (evt.photoId && evt.userId) {
+        photoOwnerMap.set(evt.photoId, evt.userId);
+      }
+    }
+
+    for (const photo of photos) {
+      if (photo.userId === undefined) {
+        await this.putPhoto({
+          ...photo,
+          userId: photoOwnerMap.get(photo.id) ?? null,
+        });
+      }
+    }
+
+    await this.setSetting('legacy_photo_ownership_v1', true);
   }
 
   async getSetting(key) {
@@ -197,6 +230,64 @@ export class IndexedDbStorage extends StoragePort {
         resolve(result);
       };
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  async clearAccountData(ownerId = null) {
+    const normalizedOwner = ownerId ?? null;
+    const [allEvents, allPhotos, allSettings] = await Promise.all([
+      this.getAllEvents(),
+      this.getAllPhotos(),
+      this.getAllSettings(),
+    ]);
+
+    const otherReferencedPhotos = new Set();
+    const eventIdsToDelete = [];
+    for (const evt of allEvents) {
+      if ((evt.userId ?? null) === normalizedOwner) {
+        eventIdsToDelete.push(evt.id);
+      } else if (evt.photoId) {
+        otherReferencedPhotos.add(evt.photoId);
+      }
+    }
+
+    const photoIdsToDelete = [];
+    for (const photo of allPhotos) {
+      if ((photo.userId ?? null) === normalizedOwner && !otherReferencedPhotos.has(photo.id)) {
+        photoIdsToDelete.push(photo.id);
+      }
+    }
+
+    const scopePrefix = `scope::${normalizedOwner || 'guest'}::`;
+    const settingKeysToDelete = Object.keys(allSettings).filter(
+      (key) =>
+        key.startsWith(scopePrefix) ||
+        (normalizedOwner &&
+          (key === `supabase_last_sync_${normalizedOwner}` ||
+            key === `profile_name_${normalizedOwner}` ||
+            key === `profile_pending_${normalizedOwner}` ||
+            key === `guest_prompt_skipped_${normalizedOwner}`))
+    );
+
+    const db = await this.ensureDb();
+    const storeNames = [
+      DB_CONFIG.STORES.EVENTS,
+      DB_CONFIG.STORES.PHOTOS,
+      DB_CONFIG.STORES.SETTINGS,
+    ];
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeNames, 'readwrite');
+      const evtStore = tx.objectStore(DB_CONFIG.STORES.EVENTS);
+      const photoStore = tx.objectStore(DB_CONFIG.STORES.PHOTOS);
+      const settingsStore = tx.objectStore(DB_CONFIG.STORES.SETTINGS);
+
+      for (const id of eventIdsToDelete) evtStore.delete(id);
+      for (const pid of photoIdsToDelete) photoStore.delete(pid);
+      for (const key of settingKeysToDelete) settingsStore.delete(key);
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Account clear aborted'));
     });
   }
 

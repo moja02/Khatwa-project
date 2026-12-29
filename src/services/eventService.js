@@ -45,11 +45,62 @@ export class EventService {
   constructor(storage, syncService = new LocalOnlySyncService()) {
     this.storage = storage;
     this.syncService = syncService;
+    this.activeUserId = undefined;
   }
 
-  async getAllEvents() {
+  setActiveUserId(userId) {
+    this.activeUserId = userId || null;
+  }
+
+  async resolveOwnerId(explicitOwnerId) {
+    if (explicitOwnerId !== undefined) return explicitOwnerId ?? null;
+    if (this.activeUserId !== undefined) return this.activeUserId ?? null;
+    const auth = await this.syncService.getAuthStatus().catch(() => ({ authenticated: false, userId: null }));
+    return auth.authenticated ? auth.userId : null;
+  }
+
+  async getAllEvents(ownerId = undefined) {
+    const targetOwner = await this.resolveOwnerId(ownerId);
     const events = await this.storage.getAllEvents();
-    return sortEventsChronologically(events.filter((e) => !e.deletedAt));
+    return sortEventsChronologically(
+      events.filter((e) => !e.deletedAt && (e.userId ?? null) === targetOwner)
+    );
+  }
+
+  async getUnlinkedGuestEvents() {
+    const events = await this.storage.getAllEvents();
+    return sortEventsChronologically(
+      events.filter((e) => !e.deletedAt && (e.userId ?? null) === null)
+    );
+  }
+
+  async linkGuestDataToUser(userId) {
+    if (!userId) throw new Error('Target userId is required');
+    const allEvents = await this.storage.getAllEvents();
+    const guestEvents = allEvents.filter((e) => !e.deletedAt && (e.userId ?? null) === null);
+    const linkedPhotoIds = new Set();
+
+    for (const evt of guestEvents) {
+      if (evt.photoId) linkedPhotoIds.add(evt.photoId);
+      await this.storage.putEvent({
+        ...evt,
+        userId,
+        syncStatus: 'pending',
+        previouslySynced: false,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (linkedPhotoIds.size > 0 && typeof this.storage.getPhoto === 'function') {
+      for (const pid of linkedPhotoIds) {
+        const photo = await this.storage.getPhoto(pid);
+        if (photo && (photo.userId ?? null) === null) {
+          await this.storage.putPhoto({ ...photo, userId });
+        }
+      }
+    }
+
+    return guestEvents.length;
   }
 
   filterEvents(events, { search = '', category = 'all' } = {}) {
@@ -67,11 +118,12 @@ export class EventService {
   }
 
   async addEvent(input) {
-    const auth = await this.syncService.getAuthStatus().catch(() => ({ userId: null }));
+    const ownerId =
+      input?.userId !== undefined ? input.userId ?? null : await this.resolveOwnerId(undefined);
     const event = createEvent({
       ...input,
-      userId: input?.userId ?? auth.userId ?? null,
-      syncStatus: 'pending',
+      userId: ownerId,
+      syncStatus: ownerId ? 'pending' : 'local',
       previouslySynced: Boolean(input?.previouslySynced),
       deletedAt: null,
     });
@@ -85,14 +137,20 @@ export class EventService {
     if (!existing) {
       throw new Error(`Event not found: ${id}`);
     }
+    const ownerId = await this.resolveOwnerId(undefined);
+    if ((existing.userId ?? null) !== ownerId) {
+      throw new Error('FORBIDDEN_EVENT_ACCESS');
+    }
+
     const updated = createEvent({
       ...existing,
       ...patch,
       id: existing.id,
+      userId: existing.userId ?? ownerId,
       createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
       deletedAt: patch.deletedAt !== undefined ? patch.deletedAt : existing.deletedAt,
-      syncStatus: 'pending',
+      syncStatus: ownerId ? 'pending' : 'local',
       previouslySynced: Boolean(existing.previouslySynced || existing.syncStatus === 'synced'),
       version: (existing.version || 1) + 1,
     });
@@ -112,6 +170,11 @@ export class EventService {
   async deleteEvent(id) {
     const existing = await this.storage.getEvent(id);
     if (!existing) return null;
+
+    const ownerId = await this.resolveOwnerId(undefined);
+    if ((existing.userId ?? null) !== ownerId) {
+      throw new Error('FORBIDDEN_EVENT_ACCESS');
+    }
 
     if (existing.syncStatus === 'synced' || existing.previouslySynced || existing.userId) {
       const tombstone = {
@@ -134,10 +197,15 @@ export class EventService {
     if (!snapshot || !snapshot.id) {
       throw new Error('Invalid event snapshot for restore');
     }
+    const ownerId = await this.resolveOwnerId(undefined);
+    if ((snapshot.userId ?? null) !== ownerId) {
+      throw new Error('FORBIDDEN_EVENT_ACCESS');
+    }
+
     const restored = createEvent({
       ...snapshot,
       deletedAt: null,
-      syncStatus: 'pending',
+      syncStatus: ownerId ? 'pending' : 'local',
       previouslySynced: Boolean(snapshot.previouslySynced || snapshot.syncStatus === 'synced'),
       updatedAt: new Date().toISOString(),
       version: (snapshot.version || 1) + 1,

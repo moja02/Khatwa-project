@@ -182,16 +182,27 @@ export class SupabaseSyncService extends SyncPort {
   }
 
   async signOut() {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
     const client = await this.clientProvider();
     if (client) {
-      await client.auth.signOut();
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      try {
+        await (isOffline
+          ? client.auth.signOut({ scope: 'local' })
+          : client.auth.signOut());
+      } catch {
+        await client.auth.signOut({ scope: 'local' }).catch(() => {});
+      }
     }
     this.emit({ type: 'auth', event: 'SIGNED_OUT' });
   }
 
   /**
    * Permanently deletes the authenticated user's cloud account (and cascades events/profile)
-   * via the protected `delete-account` Edge Function, then clears local IndexedDB data.
+   * via the protected `delete-account` Edge Function, then clears only that account's local IndexedDB data.
    */
   async deleteAccountAndLocalData() {
     const auth = await this.getAuthStatus();
@@ -215,7 +226,8 @@ export class SupabaseSyncService extends SyncPort {
       await client.auth.signOut({ scope: 'local' }).catch(() => {});
     }
 
-    await this.storage.clearAllData();
+    const ownerId = auth.authenticated && auth.userId ? auth.userId : null;
+    await this.storage.clearAccountData(ownerId);
     this.emit({ type: 'auth', event: 'SIGNED_OUT' });
   }
 
@@ -500,19 +512,18 @@ export class SupabaseSyncService extends SyncPort {
 
         const removedPhotoIds = await this.cleanupOrphanedPhotos(candidatePhotoIdsForCleanup);
 
-        // Push local pending/unclaimed/deleted records (stale deleted ones already pruned above)
+        // Push local pending/deleted records strictly owned by this account (never auto-claim guest data)
         const allLocal = await this.storage.getAllEvents();
         const toPush = [];
 
         for (const evt of allLocal) {
-          const belongsHere = evt.userId === userId || evt.userId === null;
+          const belongsHere = evt.userId === userId;
           if (!belongsHere) continue;
 
           const needsPush =
             evt.syncStatus === 'pending' ||
             evt.syncStatus === 'local' ||
-            evt.syncStatus === 'deleted' ||
-            evt.userId === null;
+            evt.syncStatus === 'deleted';
 
           if (!needsPush) continue;
 

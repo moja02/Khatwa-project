@@ -39,6 +39,14 @@ export function createPhotoUrlStore(storage) {
     urlCache.delete(photoId);
   }
 
+  function revokeAll() {
+    for (const url of urlCache.values()) {
+      URL.revokeObjectURL(url);
+    }
+    urlCache.clear();
+    pendingLoads.clear();
+  }
+
   function hydrateImages(rootEl) {
     if (!rootEl) return;
     const imgs = rootEl.querySelectorAll('img[data-photo-id]');
@@ -59,5 +67,5 @@ export function createPhotoUrlStore(storage) {
     });
   }
 
-  return { getUrl, setUrlFromBlob, revoke, hydrateImages };
+  return { getUrl, setUrlFromBlob, revoke, revokeAll, hydrateImages };
 }

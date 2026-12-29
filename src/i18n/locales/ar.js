@@ -228,6 +228,11 @@ export default {
     reconcileConfirmCloudEmpty: 'السحابة تبدو فارغة حالياً مقارنةً بـ {count} حدث محفوظ على جهازك. هل تريد حذف هذه الأحداث من جهازك لمطابقة السحابة؟',
     reconcileConfirmBulk: 'لم يتصل هذا الجهاز منذ مدة طويلة، وستؤدي المطابقة إلى حذف {count} حدث من جهازك لم تعد موجودة في السحابة. هل تؤكد الحذف؟',
     reconcileConfirmOk: 'نعم، طابق واحذف',
+    guestLinkTitle: 'بيانات مسجّلة قبل تسجيل الدخول',
+    guestLinkMessage: 'يوجد {count} حدث مسجّل على هذا الجهاز قبل تسجيل الدخول. هل تريد ربطها بهذا الحساب ({email}) ومزامنتها، أم تركها منفصلة محلياً؟',
+    guestLinkConfirm: 'ربطها بهذا الحساب',
+    guestLinkKeepSeparate: 'إبقاؤها منفصلة',
+    guestLinkedSuccess: 'تم ربط {count} حدث بهذا الحساب بنجاح',
   },
   counts: {
     zero: 'لا توجد أحداث',

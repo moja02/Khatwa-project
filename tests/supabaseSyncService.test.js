@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEvent, isUuid } from '../src/domain/event.js';
 import { EventService } from '../src/services/eventService.js';
+import { SettingsService } from '../src/services/settingsService.js';
 import { extractFirstName, SupabaseSyncService } from '../src/services/supabaseSyncService.js';
 import { MemoryStorage } from '../src/storage/storagePort.js';
 
@@ -12,7 +13,10 @@ function createMockSupabaseClient({
   failOnPageIndex = null,
 } = {}) {
   const remoteRows = new Map(initialRemoteRows.map((r) => [r.id, { ...r }]));
-  let profileRow = initialProfile ? { ...initialProfile } : null;
+  const profileRows = new Map();
+  if (initialProfile?.id) {
+    profileRows.set(initialProfile.id, { ...initialProfile });
+  }
   let currentClaims = claims;
   let lastUpserted = [];
   let lastOAuthCall = null;
@@ -40,8 +44,16 @@ function createMockSupabaseClient({
       async invoke(fnName) {
         if (fnName === 'delete-account') {
           deleteAccountCalled = true;
-          remoteRows.clear();
-          profileRow = null;
+          const uid = currentClaims?.sub;
+          if (uid) {
+            for (const [id, row] of remoteRows.entries()) {
+              if (row.user_id === uid) remoteRows.delete(id);
+            }
+            profileRows.delete(uid);
+          } else {
+            remoteRows.clear();
+            profileRows.clear();
+          }
           return { data: { deleted: true }, error: null };
         }
         return { data: null, error: new Error('Unknown function') };
@@ -52,17 +64,17 @@ function createMockSupabaseClient({
         return {
           select() {
             return {
-              eq() {
+              eq(_col, uid) {
                 return {
                   async maybeSingle() {
-                    return { data: profileRow, error: null };
+                    return { data: profileRows.get(uid) || null, error: null };
                   },
                 };
               },
             };
           },
           async upsert(row) {
-            profileRow = { ...row };
+            profileRows.set(row.id, { ...row });
             return { error: null };
           },
         };
@@ -109,6 +121,9 @@ function createMockSupabaseClient({
                 return;
               }
               let data = Array.from(remoteRows.values());
+              if (currentClaims?.sub) {
+                data = data.filter((r) => r.user_id === currentClaims.sub);
+              }
               if (isNullCol) {
                 data = data.filter((r) => r[isNullCol] === null || r[isNullCol] === undefined);
               }
@@ -165,16 +180,18 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     assert.equal(syncRes.status, 'unauthenticated');
   });
 
-  it('pushes unclaimed local events (normalizing non-UUIDs), syncs soft deletes, and pulls remote events', async () => {
+  it('keeps pre-login events separate until explicitly linked, normalizes UUIDs, syncs soft deletes, and pulls remote events', async () => {
     const userId = '11111111-1111-4111-8111-111111111111';
     const remoteEventId = '22222222-2222-4222-8222-222222222222';
     const deletedLocalId = '33333333-3333-4333-8333-333333333333';
 
-    const localUnclaimed = createEvent({
+    const localGuestEvent = createEvent({
       id: 'legacy-non-uuid-id',
+      userId: null,
       title: 'حدث محلي قبل التسجيل',
       dateKey: '2026-12-27',
       time: '09:00',
+      photoId: 'guest-photo-1',
       syncStatus: 'local',
     });
 
@@ -187,7 +204,11 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
       syncStatus: 'synced',
     });
 
-    const storage = new MemoryStorage([localUnclaimed, syncedToDelete]);
+    const storage = new MemoryStorage(
+      [localGuestEvent, syncedToDelete],
+      {},
+      [{ id: 'guest-photo-1', userId: null, sizeBytes: 150 }]
+    );
     const mockClient = createMockSupabaseClient({
       claims: { sub: userId, email: 'user@khatwa.app' },
       initialRemoteRows: [
@@ -226,18 +247,35 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
 
     const syncService = new SupabaseSyncService(storage, async () => mockClient);
     const eventService = new EventService(storage, syncService);
+    eventService.setActiveUserId(userId);
 
     // Delete synced event locally -> creates soft-delete tombstone
     await eventService.deleteEvent(deletedLocalId);
-    assert.equal((await eventService.getAllEvents()).length, 1);
+    assert.equal((await eventService.getAllEvents()).length, 0);
 
-    // Sync now
+    // Sync now BEFORE user confirms linking guest data -> guest event MUST NOT be auto-claimed or uploaded!
     const result = await syncService.sync();
     assert.equal(result.status, 'synced');
-    assert.equal(result.pushedCount, 2);
+    assert.equal(result.pushedCount, 1);
     assert.equal(result.pulledCount, 1);
+    assert.equal(
+      mockClient._getRemoteRows().some((r) => r.title === 'حدث محلي قبل التسجيل'),
+      false
+    );
 
-    // Legacy ID was replaced with valid UUID and marked synced
+    // Guest event & photo stay unlinked in storage
+    const guestEvents = await eventService.getUnlinkedGuestEvents();
+    assert.equal(guestEvents.length, 1);
+    assert.equal((await storage.getPhoto('guest-photo-1')).userId, null);
+
+    // Explicit user confirmation links guest data -> next sync normalizes non-UUID ID and pushes
+    const moved = await eventService.linkGuestDataToUser(userId);
+    assert.equal(moved, 1);
+    assert.equal((await storage.getPhoto('guest-photo-1')).userId, userId);
+
+    const afterLinkSync = await syncService.sync();
+    assert.equal(afterLinkSync.pushedCount, 1);
+
     const activeEvents = await eventService.getAllEvents();
     assert.equal(activeEvents.length, 2);
     const migratedLocal = activeEvents.find((e) => e.title === 'حدث محلي قبل التسجيل');
@@ -287,31 +325,76 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     assert.equal(extractFirstName(await syncService.getProfileName()), 'محمد');
   });
 
-  it('deletes cloud account via delete-account function and clears all local IndexedDB stores', async () => {
-    const userId = '11111111-1111-4111-8111-111111111111';
-    const evt = createEvent({
-      userId,
-      title: 'حدث سيتم حذفه',
+  it('deletes cloud account via delete-account function and clears ONLY that account local data', async () => {
+    const userA = '11111111-1111-4111-8111-111111111111';
+    const userB = '22222222-2222-4222-8222-222222222222';
+    const evtA = createEvent({
+      userId: userA,
+      title: 'حدث الحساب الأول',
       dateKey: '2026-12-29',
       time: '14:00',
+      photoId: 'photo-a',
       syncStatus: 'synced',
     });
-    const storage = new MemoryStorage([evt], { theme: 'dark' }, [
-      { id: 'p1', sizeBytes: 120 },
-    ]);
+    const evtB = createEvent({
+      userId: userB,
+      title: 'حدث الحساب الثاني',
+      dateKey: '2026-12-29',
+      time: '15:00',
+      photoId: 'photo-b',
+      syncStatus: 'synced',
+    });
+    const evtGuest = createEvent({
+      userId: null,
+      title: 'حدث ضيف',
+      dateKey: '2026-12-29',
+      time: '16:00',
+      photoId: 'photo-guest',
+      syncStatus: 'local',
+    });
+    const storage = new MemoryStorage(
+      [evtA, evtB, evtGuest],
+      {
+        [`scope::${userA}::theme`]: 'dark',
+        [`scope::${userB}::theme`]: 'light',
+        [`supabase_last_sync_${userA}`]: '2026-12-29T10:00:00.000Z',
+        [`supabase_last_sync_${userB}`]: '2026-12-29T11:00:00.000Z',
+        [`khatwa_profile_name_${userA}`]: 'أحمد',
+        [`khatwa_profile_name_${userB}`]: 'بدر',
+      },
+      [
+        { id: 'photo-a', userId: userA, sizeBytes: 120 },
+        { id: 'photo-b', userId: userB, sizeBytes: 240 },
+        { id: 'photo-guest', userId: null, sizeBytes: 90 },
+      ]
+    );
     const mockClient = createMockSupabaseClient({
-      claims: { sub: userId, email: 'user@khatwa.app' },
-      initialRemoteRows: [{ id: evt.id, user_id: userId }],
-      initialProfile: { id: userId, full_name: 'محمد' },
+      claims: { sub: userA, email: 'a@khatwa.app' },
+      initialRemoteRows: [
+        { id: evtA.id, user_id: userA },
+        { id: evtB.id, user_id: userB },
+      ],
+      initialProfile: { id: userA, full_name: 'أحمد' },
     });
 
     const syncService = new SupabaseSyncService(storage, async () => mockClient);
     await syncService.deleteAccountAndLocalData();
 
     assert.equal(mockClient._wasDeleteAccountCalled(), true);
-    assert.equal((await storage.getAllEvents()).length, 0);
-    assert.equal((await storage.getAllPhotos()).length, 0);
-    assert.deepEqual(await storage.getAllSettings(), {});
+    assert.equal(await storage.getEvent(evtA.id), null);
+    assert.equal(await storage.getPhoto('photo-a'), null);
+    assert.equal(await storage.getSetting(`scope::${userA}::theme`), null);
+    assert.equal(await storage.getSetting(`supabase_last_sync_${userA}`), null);
+
+    // Account B and Guest data MUST remain intact both locally and in remote mock
+    assert.ok(await storage.getEvent(evtB.id));
+    assert.ok(await storage.getEvent(evtGuest.id));
+    assert.ok(await storage.getPhoto('photo-b'));
+    assert.ok(await storage.getPhoto('photo-guest'));
+    assert.equal(await storage.getSetting(`scope::${userB}::theme`), 'light');
+    assert.equal(await storage.getSetting(`supabase_last_sync_${userB}`), '2026-12-29T11:00:00.000Z');
+    assert.equal(mockClient._getRemoteRows().some((r) => r.user_id === userB), true);
+    assert.equal(mockClient._getRemoteRows().some((r) => r.user_id === userA), false);
     assert.equal((await syncService.getAuthStatus()).authenticated, false);
   });
 
@@ -687,5 +770,131 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     assert.equal(res.cloudEmpty, false);
     assert.equal(res.pendingDeleteCount, 12);
     assert.equal((await storage.getAllEvents()).length, 13);
+  });
+
+  it('isolates Account A -> Sign out -> Account B -> Return to A (offline & online) without leaks or losing unsynced events', async () => {
+    const userA = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const userB = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const storage = new MemoryStorage();
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userA, email: 'a@khatwa.app' },
+      initialRemoteRows: [
+        {
+          id: '11111111-aaaa-4111-8111-111111111111',
+          user_id: userA,
+          title: 'حدث A المتزامن',
+          category: 'work',
+          amount: null,
+          date_key: '2026-12-30',
+          event_time: '09:00',
+          event_timestamp: 1798621200000,
+          is_important: true,
+          version: 1,
+          deleted_at: null,
+          created_at: '2026-12-30T07:00:00.000Z',
+          updated_at: '2026-12-30T07:00:00.000Z',
+        },
+      ],
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    const eventService = new EventService(storage, syncService);
+    const settingsService = new SettingsService(storage);
+
+    const setOnlineState = (isOnline) => {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { onLine: isOnline },
+        configurable: true,
+      });
+    };
+
+    try {
+      // 1. Account A online: sync, customize dark theme, then go offline and add an unsynced event + photo
+      setOnlineState(true);
+      eventService.setActiveUserId(userA);
+      await settingsService.load(userA);
+      await settingsService.setTheme('dark');
+      await syncService.sync();
+      assert.equal((await eventService.getAllEvents()).length, 1);
+
+      setOnlineState(false);
+      await storage.putPhoto({ id: 'photo-unsynced-a', userId: userA, sizeBytes: 500 });
+      const unsyncedA = await eventService.addEvent({
+        title: 'حدث A أوفلاين غير متزامن',
+        photoId: 'photo-unsynced-a',
+        dateKey: '2026-12-30',
+        time: '10:30',
+      });
+      assert.equal(unsyncedA.userId, userA);
+      assert.equal(unsyncedA.syncStatus, 'pending');
+      assert.equal((await eventService.getAllEvents()).length, 2);
+      assert.equal((await storage.getPhotosStats(userA)).count, 1);
+
+      // 2. Sign out while STILL offline: UI shows NOTHING (guest scope = 0), yet A's unsynced event & photo stay stored safely!
+      await syncService.signOut();
+      eventService.setActiveUserId(null);
+      const guestSettings = await settingsService.load(null);
+      assert.equal(guestSettings.theme, 'light');
+      assert.equal((await eventService.getAllEvents()).length, 0);
+      assert.equal((await storage.getPhotosStats(null)).count, 0);
+      assert.ok(await storage.getEvent(unsyncedA.id));
+      assert.ok(await storage.getPhoto('photo-unsynced-a'));
+
+      // 3. Sign in as Account B online: B sees 0 events & 0 photos from A, has separate settings/lastSyncAt, and NEVER uploads A's events!
+      setOnlineState(true);
+      mockClient._setClaims({ sub: userB, email: 'b@khatwa.app' });
+      eventService.setActiveUserId(userB);
+      const bSettings = await settingsService.load(userB);
+      assert.equal(bSettings.theme, 'light');
+      await syncService.sync();
+
+      assert.equal((await eventService.getAllEvents()).length, 0);
+      assert.equal((await storage.getPhotosStats(userB)).count, 0);
+      assert.equal(
+        mockClient._getRemoteRows().some((r) => r.user_id === userB),
+        false
+      );
+
+      // B creates an offline unsynced event then signs out
+      setOnlineState(false);
+      await storage.putPhoto({ id: 'photo-b', userId: userB, sizeBytes: 300 });
+      const unsyncedB = await eventService.addEvent({
+        title: 'حدث B أوفلاين',
+        photoId: 'photo-b',
+        dateKey: '2026-12-30',
+        time: '11:00',
+      });
+      await syncService.signOut();
+      eventService.setActiveUserId(null);
+      assert.equal((await eventService.getAllEvents()).length, 0);
+
+      // 4. Return to Account A while OFFLINE -> A immediately sees A's 2 events + 1 photo + dark theme, and 0 from B!
+      mockClient._setClaims({ sub: userA, email: 'a@khatwa.app' });
+      eventService.setActiveUserId(userA);
+      const aSettingsReloaded = await settingsService.load(userA);
+      assert.equal(aSettingsReloaded.theme, 'dark');
+      const aOfflineEvents = await eventService.getAllEvents();
+      assert.equal(aOfflineEvents.length, 2);
+      assert.ok(aOfflineEvents.some((e) => e.id === unsyncedA.id));
+      assert.equal(aOfflineEvents.some((e) => e.id === unsyncedB.id), false);
+      assert.equal((await storage.getPhotosStats(userA)).count, 1);
+
+      // 5. Account A comes back ONLINE -> A's unsynced event uploads cleanly without touching B's unsynced event!
+      setOnlineState(true);
+      const aOnlineSync = await syncService.sync();
+      assert.equal(aOnlineSync.status, 'synced');
+      assert.equal(aOnlineSync.pushedCount, 1);
+      assert.equal(
+        mockClient._getRemoteRows().filter((r) => r.user_id === userA).length,
+        2
+      );
+      assert.equal(
+        mockClient._getRemoteRows().some((r) => r.id === unsyncedB.id),
+        false
+      );
+      assert.equal((await storage.getEvent(unsyncedB.id)).syncStatus, 'pending');
+    } finally {
+      delete globalThis.navigator;
+    }
   });
 });

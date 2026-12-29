@@ -166,8 +166,11 @@ export async function parseAndValidateZipBackup(zipBufferOrBytes) {
 /**
  * Merges validated backup events into storage without duplicating or deleting existing records.
  */
-export async function mergeBackupIntoStorage(storage, backupPayload) {
-  const existingEvents = (await storage.getAllEvents()).filter((e) => !e.deletedAt);
+export async function mergeBackupIntoStorage(storage, backupPayload, { ownerId = null } = {}) {
+  const normalizedOwner = ownerId ?? null;
+  const existingEvents = (await storage.getAllEvents()).filter(
+    (e) => !e.deletedAt && (e.userId ?? null) === normalizedOwner
+  );
   const existingIds = new Set(existingEvents.map((e) => e.id));
   const existingSignatures = new Set(existingEvents.map(getEventSignature));
 
@@ -182,7 +185,11 @@ export async function mergeBackupIntoStorage(storage, backupPayload) {
     }
     existingIds.add(candidate.id);
     existingSignatures.add(sig);
-    toInsert.push(candidate);
+    toInsert.push({
+      ...candidate,
+      userId: normalizedOwner,
+      syncStatus: normalizedOwner ? 'pending' : 'local',
+    });
   }
 
   if (toInsert.length > 0) {
@@ -203,6 +210,7 @@ export async function mergeBackupIntoStorage(storage, backupPayload) {
         width: photo.width,
         height: photo.height,
         sizeBytes: photo.sizeBytes,
+        userId: normalizedOwner,
         createdAt: new Date().toISOString(),
       });
       addedPhotosCount += 1;

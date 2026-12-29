@@ -105,6 +105,9 @@ async function bootstrap() {
     onSaveName: async (fullName) => {
       const saved = await syncService.saveProfileName(fullName);
       store.setState({ profileName: saved });
+      setTimeout(() => {
+        maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
+      }, 0);
     },
   });
 
@@ -114,12 +117,33 @@ async function bootstrap() {
     nameModal.open({ initialName: suggested, allowDismiss: true });
   }
 
+  let activeOwnerId = null;
+  let guestPromptInFlight = false;
+
+  async function syncScope(authStatus) {
+    const nextOwnerId =
+      authStatus?.authenticated && authStatus.userId ? authStatus.userId : null;
+    const ownerChanged = nextOwnerId !== activeOwnerId;
+    if (ownerChanged) {
+      photoUrlStore.revokeAll();
+      activeOwnerId = nextOwnerId;
+    }
+    eventService.setActiveUserId(nextOwnerId);
+    if (ownerChanged) {
+      const scopedSettings = await settingsService.load(nextOwnerId);
+      applyThemeToDocument(scopedSettings.theme);
+      store.setState({ settings: scopedSettings });
+    }
+    return nextOwnerId;
+  }
+
   async function refreshAllState() {
-    const [events, storageStatus, photosStats, authStatus, profileName] = await Promise.all([
-      eventService.getAllEvents(),
+    const authStatus = await syncService.getAuthStatus();
+    const ownerId = await syncScope(authStatus);
+    const [events, storageStatus, photosStats, profileName] = await Promise.all([
+      eventService.getAllEvents(ownerId),
       getStorageStatus(),
-      storage.getPhotosStats(),
-      syncService.getAuthStatus(),
+      storage.getPhotosStats(ownerId),
       syncService.getProfileName(),
     ]);
     const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
@@ -131,7 +155,48 @@ async function bootstrap() {
       profileName,
       showBackupReminder,
     });
-    return { authStatus, profileName };
+    return { authStatus, profileName, ownerId };
+  }
+
+  async function maybePromptLinkGuestData(authStatus) {
+    if (!authStatus?.authenticated || !authStatus.userId) return;
+    if (guestPromptInFlight || reconcileConfirmPending || nameModal.isOpen()) return;
+
+    const guestEvents = await eventService.getUnlinkedGuestEvents();
+    if (guestEvents.length === 0) return;
+
+    const skipKey = `guest_prompt_skipped_${authStatus.userId}`;
+    const skippedCount = await storage.getSetting(skipKey);
+    if (skippedCount === guestEvents.length) return;
+
+    guestPromptInFlight = true;
+    try {
+      const linked = await confirmDialog.ask({
+        title: i18n.t('auth.guestLinkTitle'),
+        message: i18n.t('auth.guestLinkMessage', {
+          count: guestEvents.length,
+          email: authStatus.email || '',
+        }),
+        confirmText: i18n.t('auth.guestLinkConfirm'),
+        cancelText: i18n.t('auth.guestLinkKeepSeparate'),
+        danger: false,
+      });
+
+      if (linked) {
+        const movedCount = await eventService.linkGuestDataToUser(authStatus.userId);
+        await storage.setSetting(skipKey, null);
+        await refreshAllState();
+        toast.show({
+          message: i18n.t('auth.guestLinkedSuccess', { count: movedCount }),
+          type: 'success',
+        });
+        syncService.scheduleSync(200);
+      } else {
+        await storage.setSetting(skipKey, guestEvents.length);
+      }
+    } finally {
+      guestPromptInFlight = false;
+    }
   }
 
   let reconcileConfirmPending = false;
@@ -188,6 +253,7 @@ async function bootstrap() {
       const { authStatus, profileName } = await refreshAllState();
       toast.show({ message: i18n.t('toast.signedIn'), type: 'success' });
       maybePromptForName(authStatus, profileName);
+      await maybePromptLinkGuestData(authStatus);
       await runProtectedSync({ showToastOnSuccess: false });
     },
     onMessage: (message, type) => {
@@ -205,23 +271,22 @@ async function bootstrap() {
     } else if (evt.type === 'reconcile-confirmation-needed') {
       await promptReconcileConfirmation(evt);
     } else if (evt.type === 'auth') {
-      const [authStatus, profileName] = await Promise.all([
-        syncService.getAuthStatus(),
-        syncService.getProfileName(),
-      ]);
-      store.setState({ authStatus, profileName });
+      const { authStatus, profileName } = await refreshAllState();
       if (evt.event === 'SIGNED_IN') {
         maybePromptForName(authStatus, profileName);
+        await maybePromptLinkGuestData(authStatus);
       }
     }
   });
 
   async function handleExportBackup() {
     try {
-      const [events, photos] = await Promise.all([
-        eventService.getAllEvents(),
+      const ownerId = activeOwnerId ?? null;
+      const [events, allPhotos] = await Promise.all([
+        eventService.getAllEvents(ownerId),
         storage.getAllPhotos(),
       ]);
+      const photos = allPhotos.filter((p) => (p.userId ?? null) === ownerId);
       const zipBytes = await createZipBackupBytes(events, photos, settingsService.getSettings());
       const filename = `khatwa-backup-${getTodayKey()}.zip`;
       downloadBlobFile(filename, new Blob([zipBytes], { type: 'application/zip' }));
@@ -249,7 +314,9 @@ async function bootstrap() {
         ? await parseAndValidateZipBackup(bytes)
         : parseAndValidateBackup(new TextDecoder().decode(bytes));
 
-      const result = await mergeBackupIntoStorage(storage, validated);
+      const result = await mergeBackupIntoStorage(storage, validated, {
+        ownerId: activeOwnerId ?? null,
+      });
       await refreshAllState();
       toast.show({
         message: i18n.t('toast.imported', {
@@ -321,6 +388,7 @@ async function bootstrap() {
             width: newCompressedPhoto.width,
             height: newCompressedPhoto.height,
             sizeBytes: newCompressedPhoto.sizeBytes,
+            userId: activeOwnerId ?? null,
             createdAt: new Date().toISOString(),
           });
           photoUrlStore.setUrlFromBlob(finalPhotoId, newCompressedPhoto.blob);
@@ -497,9 +565,6 @@ async function bootstrap() {
               const photoIds = state.events.map((e) => e.photoId).filter(Boolean);
               await syncService.deleteAccountAndLocalData();
               photoIds.forEach((pid) => photoUrlStore.revoke(pid));
-              const freshSettings = await settingsService.load();
-              applyThemeToDocument(freshSettings.theme);
-              store.setState({ settings: freshSettings });
               await refreshAllState();
               toast.show({ message: i18n.t('toast.accountDeleted'), type: 'success' });
             } catch {
@@ -560,22 +625,28 @@ async function bootstrap() {
     syncService.initAuthListener().then(() => syncService.scheduleSync(300));
   });
 
-  // Load initial settings, clean up orphaned photos, request persistent storage, and initialize auth/sync
-  const loadedSettings = await settingsService.load();
+  // Migrate legacy photo ownership safely, request persistent storage, and initialize auth/sync
+  await storage.migrateLegacyOwnership();
+  await requestPersistentStorage();
+  await eventService.cleanupOrphanedPhotos();
+  await syncService.initAuthListener();
+
+  const initialAuth = await syncService.getAuthStatus();
+  const initialOwnerId =
+    initialAuth.authenticated && initialAuth.userId ? initialAuth.userId : null;
+  activeOwnerId = initialOwnerId;
+  eventService.setActiveUserId(initialOwnerId);
+
+  const loadedSettings = await settingsService.load(initialOwnerId);
   i18n.setLocale(loadedSettings.locale);
   document.documentElement.lang = i18n.getLocale();
   document.documentElement.dir = i18n.getDirection();
   applyThemeToDocument(loadedSettings.theme);
 
-  await requestPersistentStorage();
-  await eventService.cleanupOrphanedPhotos();
-  await syncService.initAuthListener();
-
-  const [events, storageStatus, photosStats, authStatus, profileName] = await Promise.all([
-    eventService.getAllEvents(),
+  const [events, storageStatus, photosStats, profileName] = await Promise.all([
+    eventService.getAllEvents(initialOwnerId),
     getStorageStatus(),
-    storage.getPhotosStats(),
-    syncService.getAuthStatus(),
+    storage.getPhotosStats(initialOwnerId),
     syncService.getProfileName(),
   ]);
 
@@ -584,13 +655,14 @@ async function bootstrap() {
     events,
     storageStatus,
     photosStats,
-    authStatus,
+    authStatus: initialAuth,
     profileName,
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
   });
 
-  if (authStatus.authenticated) {
-    maybePromptForName(authStatus, profileName);
+  if (initialAuth.authenticated) {
+    maybePromptForName(initialAuth, profileName);
+    await maybePromptLinkGuestData(initialAuth);
     syncService.scheduleSync(200);
   }
 

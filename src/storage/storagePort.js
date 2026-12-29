@@ -33,7 +33,7 @@ export class StoragePort {
   async getAllPhotos() {
     throw new Error('Not implemented');
   }
-  async getPhotosStats() {
+  async getPhotosStats(_ownerId = null) {
     throw new Error('Not implemented');
   }
   async getSetting(_key) {
@@ -43,6 +43,9 @@ export class StoragePort {
     throw new Error('Not implemented');
   }
   async getAllSettings() {
+    throw new Error('Not implemented');
+  }
+  async clearAccountData(_ownerId = null) {
     throw new Error('Not implemented');
   }
   async clearAllData() {
@@ -108,12 +111,17 @@ export class MemoryStorage extends StoragePort {
     return Array.from(this.photos.values()).map((p) => ({ ...p }));
   }
 
-  async getPhotosStats() {
+  async getPhotosStats(ownerId = undefined) {
+    let count = 0;
     let totalBytes = 0;
     for (const p of this.photos.values()) {
+      if (ownerId !== undefined && (p.userId ?? null) !== (ownerId ?? null)) {
+        continue;
+      }
+      count += 1;
       totalBytes += p.sizeBytes || p.blob?.size || 0;
     }
-    return { count: this.photos.size, totalBytes };
+    return { count, totalBytes };
   }
 
   async getSetting(key) {
@@ -127,6 +135,39 @@ export class MemoryStorage extends StoragePort {
 
   async getAllSettings() {
     return Object.fromEntries(this.settings.entries());
+  }
+
+  async clearAccountData(ownerId = null) {
+    const normalizedOwner = ownerId ?? null;
+    const otherReferencedPhotos = new Set();
+
+    for (const [id, evt] of this.events.entries()) {
+      if ((evt.userId ?? null) === normalizedOwner) {
+        this.events.delete(id);
+      } else if (evt.photoId) {
+        otherReferencedPhotos.add(evt.photoId);
+      }
+    }
+
+    for (const [pid, photo] of this.photos.entries()) {
+      if ((photo.userId ?? null) === normalizedOwner && !otherReferencedPhotos.has(pid)) {
+        this.photos.delete(pid);
+      }
+    }
+
+    const scopePrefix = `scope::${normalizedOwner || 'guest'}::`;
+    for (const key of Array.from(this.settings.keys())) {
+      if (
+        key.startsWith(scopePrefix) ||
+        (normalizedOwner &&
+          (key === `supabase_last_sync_${normalizedOwner}` ||
+            key === `profile_name_${normalizedOwner}` ||
+            key === `profile_pending_${normalizedOwner}` ||
+            key === `guest_prompt_skipped_${normalizedOwner}`))
+      ) {
+        this.settings.delete(key);
+      }
+    }
   }
 
   async clearAllData() {
