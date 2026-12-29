@@ -178,6 +178,36 @@ export class SupabaseSyncService extends SyncPort {
     this.emit({ type: 'auth', event: 'SIGNED_OUT' });
   }
 
+  /**
+   * Permanently deletes the authenticated user's cloud account (and cascades events/profile)
+   * via the protected `delete-account` Edge Function, then clears local IndexedDB data.
+   */
+  async deleteAccountAndLocalData() {
+    const auth = await this.getAuthStatus();
+
+    if (auth.authenticated && auth.userId) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error('NETWORK_OR_SDK_UNAVAILABLE');
+      }
+      const client = await this.clientProvider();
+      if (!client) {
+        throw new Error('NETWORK_OR_SDK_UNAVAILABLE');
+      }
+
+      const { data, error } = await client.functions.invoke('delete-account', {
+        method: 'POST',
+      });
+      if (error || !data?.deleted) {
+        throw error || new Error('ACCOUNT_DELETE_FAILED');
+      }
+
+      await client.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+
+    await this.storage.clearAllData();
+    this.emit({ type: 'auth', event: 'SIGNED_OUT' });
+  }
+
   getSuggestedNameFromAuth(authStatus) {
     const meta = authStatus?.claims?.user_metadata;
     if (!meta || typeof meta !== 'object') return '';

@@ -11,6 +11,7 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
   let currentClaims = claims;
   let lastUpserted = [];
   let lastOAuthCall = null;
+  let deleteAccountCalled = false;
 
   const client = {
     auth: {
@@ -27,6 +28,17 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
       async signOut() {
         currentClaims = null;
         return { error: null };
+      },
+    },
+    functions: {
+      async invoke(fnName) {
+        if (fnName === 'delete-account') {
+          deleteAccountCalled = true;
+          remoteRows.clear();
+          profileRow = null;
+          return { data: { deleted: true }, error: null };
+        }
+        return { data: null, error: new Error('Unknown function') };
       },
     },
     from(table) {
@@ -94,6 +106,9 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
     },
     _getLastOAuthCall() {
       return lastOAuthCall;
+    },
+    _wasDeleteAccountCalled() {
+      return deleteAccountCalled;
     },
   };
 
@@ -235,5 +250,33 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     await syncService.saveProfileName('  محمد جمال  ');
     assert.equal(await syncService.getProfileName(), 'محمد جمال');
     assert.equal(extractFirstName(await syncService.getProfileName()), 'محمد');
+  });
+
+  it('deletes cloud account via delete-account function and clears all local IndexedDB stores', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const evt = createEvent({
+      userId,
+      title: 'حدث سيتم حذفه',
+      dateKey: '2026-12-29',
+      time: '14:00',
+      syncStatus: 'synced',
+    });
+    const storage = new MemoryStorage([evt], { theme: 'dark' }, [
+      { id: 'p1', sizeBytes: 120 },
+    ]);
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      initialRemoteRows: [{ id: evt.id, user_id: userId }],
+      initialProfile: { id: userId, full_name: 'محمد' },
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    await syncService.deleteAccountAndLocalData();
+
+    assert.equal(mockClient._wasDeleteAccountCalled(), true);
+    assert.equal((await storage.getAllEvents()).length, 0);
+    assert.equal((await storage.getAllPhotos()).length, 0);
+    assert.deepEqual(await storage.getAllSettings(), {});
+    assert.equal((await syncService.getAuthStatus()).authenticated, false);
   });
 });

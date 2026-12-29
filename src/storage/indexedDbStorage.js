@@ -199,6 +199,24 @@ export class IndexedDbStorage extends StoragePort {
       req.onerror = () => reject(req.error);
     });
   }
+
+  async clearAllData() {
+    const db = await this.ensureDb();
+    const storeNames = [
+      DB_CONFIG.STORES.EVENTS,
+      DB_CONFIG.STORES.PHOTOS,
+      DB_CONFIG.STORES.SETTINGS,
+    ];
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(storeNames, 'readwrite');
+      for (const name of storeNames) {
+        tx.objectStore(name).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Clear aborted'));
+    });
+  }
 }
 
 /**

@@ -186,12 +186,22 @@ export function renderSettingsView(container, state, handlers) {
         <p class="settings-meta">${i18n.t('settingsView.installHint')}</p>
       </section>
 
+      <section class="settings-card settings-card--danger">
+        <p class="settings-meta">${i18n.t('auth.deleteAccountDesc')}</p>
+        <button type="button" class="btn btn--danger-outline btn--full" id="delete-account-btn">
+          ${ICONS.trash}
+          <span>${i18n.t('auth.deleteAccountBtn')}</span>
+        </button>
+      </section>
+
       <section class="settings-card settings-card--subtle">
         <h2 class="settings-card__title">${i18n.t('settingsView.aboutTitle')}</h2>
         <p class="settings-meta">${i18n.t('settingsView.aboutDesc', { version: APP_VERSION })}</p>
       </section>
     </div>
   `;
+
+  container.querySelector('#delete-account-btn')?.addEventListener('click', handlers.onDeleteAccount);
 
   container.querySelector('#edit-profile-name-btn')?.addEventListener('click', handlers.onEditName);
   container.querySelector('#settings-google-btn')?.addEventListener('click', handlers.onGoogleSignIn);

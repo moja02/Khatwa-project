@@ -7,12 +7,19 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem;
 }
 
 .app-header__brand {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+  min-width: 0;
+}
+
+.app-header__titles {
+  min-width: 0;
 }
 
 .app-header__logo {

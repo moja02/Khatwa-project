@@ -606,6 +606,10 @@
   box-shadow: none;
 }
 
+.settings-card--danger {
+  border-color: rgba(239, 68, 68, 0.28);
+}
+
 .settings-card__title {
   margin: 0;
   font-size: 0.94rem;

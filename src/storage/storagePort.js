@@ -45,6 +45,9 @@ export class StoragePort {
   async getAllSettings() {
     throw new Error('Not implemented');
   }
+  async clearAllData() {
+    throw new Error('Not implemented');
+  }
 }
 
 /**
@@ -124,5 +127,11 @@ export class MemoryStorage extends StoragePort {
 
   async getAllSettings() {
     return Object.fromEntries(this.settings.entries());
+  }
+
+  async clearAllData() {
+    this.events.clear();
+    this.photos.clear();
+    this.settings.clear();
   }
 }

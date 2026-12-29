@@ -449,6 +449,36 @@ async function bootstrap() {
             await refreshAllState();
             toast.show({ message: i18n.t('toast.signedOut'), type: 'info' });
           },
+          onDeleteAccount: async () => {
+            const isCloud = Boolean(state.authStatus?.authenticated);
+            const confirmed = await confirmDialog.ask({
+              title: i18n.t('auth.deleteAccountConfirmTitle'),
+              message: isCloud
+                ? i18n.t('auth.deleteAccountConfirmCloud')
+                : i18n.t('auth.deleteAccountConfirmLocal'),
+              confirmText: i18n.t('auth.deleteAccountConfirmOk'),
+              cancelText: i18n.t('confirm.cancel'),
+              danger: true,
+            });
+            if (!confirmed) return;
+
+            try {
+              const photoIds = state.events.map((e) => e.photoId).filter(Boolean);
+              await syncService.deleteAccountAndLocalData();
+              photoIds.forEach((pid) => photoUrlStore.revoke(pid));
+              const freshSettings = await settingsService.load();
+              applyThemeToDocument(freshSettings.theme);
+              store.setState({ settings: freshSettings });
+              await refreshAllState();
+              toast.show({ message: i18n.t('toast.accountDeleted'), type: 'success' });
+            } catch {
+              toast.show({
+                message: i18n.t('toast.accountDeleteError'),
+                type: 'error',
+                durationMs: 5500,
+              });
+            }
+          },
           onToggleTheme: async () => {
             const nextTheme = await settingsService.toggleTheme();
             applyThemeToDocument(nextTheme);
