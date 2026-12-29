@@ -7,6 +7,8 @@ export const CATEGORIES = Object.freeze([
   { id: 'family', colorVar: '--cat-family' },
   { id: 'health', colorVar: '--cat-health' },
   { id: 'expense', colorVar: '--cat-expense' },
+  { id: 'reading', colorVar: '--cat-reading' },
+  { id: 'entertainment', colorVar: '--cat-entertainment' },
   { id: 'other', colorVar: '--cat-other' },
 ]);
 

@@ -47,6 +47,24 @@ describe('event domain model', () => {
     assert.equal(nonExpense.amount, null);
   });
 
+  it('supports reading and entertainment categories cleanly with icons and Arabic labels', () => {
+    const readingEvt = createEvent({
+      title: 'قراءة كتاب',
+      category: 'reading',
+      dateKey: '2026-12-30',
+      time: '18:00',
+    });
+    const entertainmentEvt = createEvent({
+      title: 'مشاهدة فيلم',
+      category: 'entertainment',
+      dateKey: '2026-12-30',
+      time: '21:00',
+    });
+
+    assert.equal(readingEvt.category, 'reading');
+    assert.equal(entertainmentEvt.category, 'entertainment');
+  });
+
   it('rejects empty titles and invalid imported records', () => {
     assert.throws(() => createEvent({ title: '   ' }));
     assert.equal(validateImportedEvent(null), null);

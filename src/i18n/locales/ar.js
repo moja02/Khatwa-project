@@ -25,6 +25,8 @@ export default {
     family: 'عائلة',
     health: 'صحة',
     expense: 'مصروف',
+    reading: 'قراءة',
+    entertainment: 'ترفيه',
     other: 'أخرى',
   },
   weekdays: {

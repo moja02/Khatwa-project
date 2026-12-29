@@ -366,16 +366,21 @@
 }
 
 .sheet__title-input {
-  flex: 1 1 0%;
+  width: 100%;
   min-width: 0;
-  width: 0;
   padding: 0.72rem 0.82rem;
   font-size: 0.98rem;
   border-radius: var(--radius-md);
   border: 1.5px solid var(--border);
   background: var(--bg);
+  color: var(--text);
   outline: none;
   transition: border-color 0.15s ease;
+}
+
+.sheet__input-row .sheet__title-input {
+  flex: 1 1 0%;
+  width: 0;
 }
 
 .sheet__title-input:focus {

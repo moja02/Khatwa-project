@@ -36,6 +36,10 @@
   --cat-health-soft: rgba(5, 150, 105, 0.11);
   --cat-expense: #D97706;
   --cat-expense-soft: rgba(217, 119, 6, 0.12);
+  --cat-reading: #4F46E5;
+  --cat-reading-soft: rgba(79, 70, 229, 0.11);
+  --cat-entertainment: #EA580C;
+  --cat-entertainment-soft: rgba(234, 88, 12, 0.11);
   --cat-other: #7C3AED;
   --cat-other-soft: rgba(124, 58, 237, 0.1);
 
@@ -93,6 +97,10 @@
   --cat-health-soft: rgba(52, 211, 153, 0.16);
   --cat-expense: #FBBF24;
   --cat-expense-soft: rgba(251, 191, 36, 0.16);
+  --cat-reading: #818CF8;
+  --cat-reading-soft: rgba(129, 140, 248, 0.16);
+  --cat-entertainment: #FB923C;
+  --cat-entertainment-soft: rgba(251, 146, 60, 0.16);
   --cat-other: #A78BFA;
   --cat-other-soft: rgba(167, 139, 250, 0.16);
 

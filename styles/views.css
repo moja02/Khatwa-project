@@ -248,6 +248,8 @@
 .event-badge--family { background: var(--cat-family-soft); color: var(--cat-family); }
 .event-badge--health { background: var(--cat-health-soft); color: var(--cat-health); }
 .event-badge--expense { background: var(--cat-expense-soft); color: var(--cat-expense); }
+.event-badge--reading { background: var(--cat-reading-soft); color: var(--cat-reading); }
+.event-badge--entertainment { background: var(--cat-entertainment-soft); color: var(--cat-entertainment); }
 .event-badge--other { background: var(--cat-other-soft); color: var(--cat-other); }
 
 .expense-pill {
