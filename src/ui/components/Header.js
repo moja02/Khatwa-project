@@ -73,8 +73,7 @@ export function renderHeader(container, state, handlers) {
     <div class="app-header__inner">
       <div class="app-header__brand">
         <div class="app-header__logo" aria-hidden="true">
-          <span class="logo-dot logo-dot--teal"></span>
-          <span class="logo-dot logo-dot--orange"></span>
+          <img src="./icons/logo.svg" alt="" class="app-header__logo-img" />
         </div>
         <div class="app-header__titles">
           <div class="app-header__greeting-row">

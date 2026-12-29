@@ -58,7 +58,10 @@ export function createAuthModal(container, syncService, handlers) {
       <div class="modal-backdrop" data-close="true">
         <div class="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
           <div class="sheet__header">
-            <h2 id="auth-dialog-title" class="sheet__title">${i18n.t(titleKey)}</h2>
+            <div class="auth-dialog__brand">
+              <img src="./icons/logo.svg" alt="" class="auth-dialog__logo" aria-hidden="true" />
+              <h2 id="auth-dialog-title" class="sheet__title">${i18n.t(titleKey)}</h2>
+            </div>
             <button type="button" class="icon-btn" id="auth-close-btn" aria-label="${i18n.t('sheet.close')}">
               ${ICONS.close}
             </button>

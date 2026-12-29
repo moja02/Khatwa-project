@@ -17,12 +17,28 @@ describe('PWA manifest, service worker & i18n integrity', () => {
     assert.equal(manifest.lang, 'ar');
     assert.equal(manifest.display, 'standalone');
     assert.equal(manifest.theme_color, '#14B8A6');
-    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
+
+    assert.ok(
+      manifest.icons.some((i) => i.src.endsWith('icon-192.png') && i.sizes === '192x192')
+    );
+    assert.ok(
+      manifest.icons.some((i) => i.src.endsWith('icon-512.png') && i.sizes === '512x512')
+    );
+    assert.ok(
+      manifest.icons.some(
+        (i) => i.src.endsWith('icon-maskable-512.png') && i.purpose === 'maskable'
+      )
+    );
 
     for (const icon of manifest.icons) {
       const iconPath = path.resolve(rootDir, icon.src);
       assert.ok(fs.existsSync(iconPath), `Missing manifest icon: ${icon.src}`);
     }
+
+    assert.ok(fs.existsSync(path.join(rootDir, 'icons', 'favicon-32.png')));
+    assert.ok(fs.existsSync(path.join(rootDir, 'icons', 'apple-touch-icon.png')));
+    assert.ok(fs.existsSync(path.join(rootDir, 'icons', 'logo.svg')));
   });
 
   it('precaches existing local files in sw.js', () => {
