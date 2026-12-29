@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khatwa-shell-v10';
+const CACHE_NAME = 'khatwa-shell-v11';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
 const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 
@@ -41,6 +41,7 @@ const PRECACHE_URLS = [
   './src/ui/components/NamePromptModal.js',
   './src/ui/components/PhotoLightbox.js',
   './src/ui/components/SearchFilterBar.js',
+  './src/ui/components/SpotlightTour.js',
   './src/ui/components/BottomNav.js',
   './src/ui/components/Toast.js',
   './src/ui/components/ConfirmDialog.js',

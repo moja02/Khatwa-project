@@ -5,7 +5,7 @@ export function createNamePromptModal(container, handlers) {
   let isOpen = false;
   let onKeyDownHandler = null;
 
-  function close() {
+  function close(dismissed = true) {
     if (!isOpen) return;
     isOpen = false;
     container.hidden = true;
@@ -13,6 +13,9 @@ export function createNamePromptModal(container, handlers) {
     if (onKeyDownHandler) {
       document.removeEventListener('keydown', onKeyDownHandler);
       onKeyDownHandler = null;
+    }
+    if (dismissed) {
+      handlers.onDismiss?.();
     }
   }
 
@@ -72,12 +75,12 @@ export function createNamePromptModal(container, handlers) {
     });
 
     if (allowDismiss) {
-      closeBtn?.addEventListener('click', close);
+      closeBtn?.addEventListener('click', () => close(true));
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) close();
+        if (e.target === backdrop) close(true);
       });
       onKeyDownHandler = (e) => {
-        if (e.key === 'Escape') close();
+        if (e.key === 'Escape') close(true);
       };
       document.addEventListener('keydown', onKeyDownHandler);
     }
@@ -94,7 +97,7 @@ export function createNamePromptModal(container, handlers) {
       saveBtn.disabled = true;
       try {
         await handlers.onSaveName(val);
-        close();
+        close(false);
       } catch {
         errorEl.textContent = i18n.t('toast.errorGeneric');
         errorEl.hidden = false;

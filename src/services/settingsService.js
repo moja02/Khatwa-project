@@ -10,6 +10,7 @@ const SETTINGS_KEYS = {
   LAST_BACKUP_AT: 'lastBackupAt',
   BACKUP_REMINDER_SNOOZED_AT: 'backupReminderSnoozedAt',
   FIRST_USE_AT: 'firstUseAt',
+  TOUR_COMPLETED: 'tourCompleted',
 };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -24,6 +25,7 @@ export class SettingsService {
       lastBackupAt: null,
       backupReminderSnoozedAt: null,
       firstUseAt: null,
+      tourCompleted: false,
     };
   }
 
@@ -64,6 +66,7 @@ export class SettingsService {
     const localeVal = saved[this.scopedKey(SETTINGS_KEYS.LOCALE)];
     const lastBackupVal = saved[this.scopedKey(SETTINGS_KEYS.LAST_BACKUP_AT)];
     const snoozedVal = saved[this.scopedKey(SETTINGS_KEYS.BACKUP_REMINDER_SNOOZED_AT)];
+    const tourCompletedVal = saved[this.scopedKey(SETTINGS_KEYS.TOUR_COMPLETED)];
 
     this.cache = {
       theme: themeVal === THEME_MODES.DARK ? THEME_MODES.DARK : THEME_MODES.LIGHT,
@@ -71,6 +74,7 @@ export class SettingsService {
       lastBackupAt: lastBackupVal || null,
       backupReminderSnoozedAt: snoozedVal || null,
       firstUseAt: saved[firstUseKey],
+      tourCompleted: Boolean(tourCompletedVal),
     };
 
     return { ...this.cache };
@@ -78,6 +82,13 @@ export class SettingsService {
 
   getSettings() {
     return { ...this.cache };
+  }
+
+  async setTourCompleted(completed = true) {
+    const next = Boolean(completed);
+    this.cache.tourCompleted = next;
+    await this.storage.setSetting(this.scopedKey(SETTINGS_KEYS.TOUR_COMPLETED), next);
+    return next;
   }
 
   async setTheme(theme) {

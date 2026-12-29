@@ -24,6 +24,7 @@ import { renderHeader } from './ui/components/Header.js';
 import { createNamePromptModal } from './ui/components/NamePromptModal.js';
 import { createPhotoLightbox } from './ui/components/PhotoLightbox.js';
 import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
+import { createSpotlightTour } from './ui/components/SpotlightTour.js';
 import { createToastManager } from './ui/components/Toast.js';
 import { ICONS } from './ui/icons.js';
 import { createAppStore } from './ui/state.js';
@@ -91,6 +92,7 @@ async function bootstrap() {
   const cameraRoot = document.getElementById('camera-root');
   const lightboxRoot = document.getElementById('lightbox-root');
   const confirmRoot = document.getElementById('confirm-root');
+  const tourRoot = document.getElementById('tour-root');
   const toastRoot = document.getElementById('toast-root');
 
   fabBtn.innerHTML = ICONS.plus;
@@ -100,13 +102,31 @@ async function bootstrap() {
   const confirmDialog = createConfirmDialog(confirmRoot);
   const cameraModal = createCameraCaptureModal(cameraRoot);
   const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore, storage);
+  const spotlightTour = createSpotlightTour(tourRoot, {
+    onEnsureView: async (view) => {
+      if (store.getState().activeView !== view) {
+        store.setState({ activeView: view });
+      }
+    },
+    onComplete: async () => {
+      await settingsService.setTourCompleted(true);
+      store.setState({ settings: settingsService.getSettings() });
+    },
+  });
 
   const nameModal = createNamePromptModal(nameRoot, {
     onSaveName: async (fullName) => {
       const saved = await syncService.saveProfileName(fullName);
       store.setState({ profileName: saved });
-      setTimeout(() => {
-        maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
+      setTimeout(async () => {
+        await maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
+        maybeStartSpotlightTour();
+      }, 0);
+    },
+    onDismiss: () => {
+      setTimeout(async () => {
+        await maybePromptLinkGuestData(store.getState().authStatus).catch(() => {});
+        maybeStartSpotlightTour();
       }, 0);
     },
   });
@@ -119,6 +139,25 @@ async function bootstrap() {
 
   let activeOwnerId = null;
   let guestPromptInFlight = false;
+
+  function hasBlockingModalOpen() {
+    return (
+      guestPromptInFlight ||
+      reconcileConfirmPending ||
+      nameModal.isOpen() ||
+      !authRoot.hidden ||
+      !sheetRoot.hidden ||
+      !confirmRoot.hidden ||
+      !cameraRoot.hidden ||
+      !lightboxRoot.hidden
+    );
+  }
+
+  function maybeStartSpotlightTour() {
+    if (spotlightTour.isOpen() || hasBlockingModalOpen()) return;
+    if (store.getState().settings?.tourCompleted) return;
+    spotlightTour.start({ currentView: store.getState().activeView }).catch(() => {});
+  }
 
   async function syncScope(authStatus) {
     const nextOwnerId =
@@ -196,6 +235,7 @@ async function bootstrap() {
       }
     } finally {
       guestPromptInFlight = false;
+      setTimeout(maybeStartSpotlightTour, 50);
     }
   }
 
@@ -254,6 +294,7 @@ async function bootstrap() {
       toast.show({ message: i18n.t('toast.signedIn'), type: 'success' });
       maybePromptForName(authStatus, profileName);
       await maybePromptLinkGuestData(authStatus);
+      setTimeout(maybeStartSpotlightTour, 50);
       await runProtectedSync({ showToastOnSuccess: false });
     },
     onMessage: (message, type) => {
@@ -276,6 +317,7 @@ async function bootstrap() {
         maybePromptForName(authStatus, profileName);
         await maybePromptLinkGuestData(authStatus);
       }
+      setTimeout(maybeStartSpotlightTour, 50);
     }
   });
 
@@ -599,6 +641,9 @@ async function bootstrap() {
             await promptEvt.userChoice;
             store.setState({ installPromptEvent: null });
           },
+          onReplayTour: () => {
+            spotlightTour.start({ currentView: store.getState().activeView }).catch(() => {});
+          },
         });
         break;
     }
@@ -606,6 +651,7 @@ async function bootstrap() {
     renderBottomNav(bottomNavEl, state.activeView, (view) => {
       store.setState({ activeView: view });
     });
+    spotlightTour.reposition();
   }
 
   store.subscribe(renderApp);
@@ -665,6 +711,8 @@ async function bootstrap() {
     await maybePromptLinkGuestData(initialAuth);
     syncService.scheduleSync(200);
   }
+
+  setTimeout(maybeStartSpotlightTour, 50);
 
   registerServiceWorker();
 }

@@ -110,7 +110,7 @@ export function renderSettingsView(container, state, handlers) {
         </div>
       </section>
 
-      <section class="settings-card">
+      <section class="settings-card" id="settings-backup-card">
         <h2 class="settings-card__title">${i18n.t('settingsView.dataTitle')}</h2>
         <p class="settings-meta">
           ${i18n.t('settingsView.lastBackupLabel')} <strong>${lastBackupText}</strong>
@@ -197,11 +197,19 @@ export function renderSettingsView(container, state, handlers) {
       <section class="settings-card settings-card--subtle">
         <h2 class="settings-card__title">${i18n.t('settingsView.aboutTitle')}</h2>
         <p class="settings-meta">${i18n.t('settingsView.aboutDesc', { version: APP_VERSION })}</p>
+        <button type="button" class="settings-action-btn" id="replay-tour-btn">
+          <span class="settings-action-btn__icon">${ICONS.refresh}</span>
+          <span class="settings-action-btn__text">
+            <strong>${i18n.t('tour.replayBtn')}</strong>
+            <small>${i18n.t('tour.replayDesc')}</small>
+          </span>
+        </button>
       </section>
     </div>
   `;
 
   container.querySelector('#delete-account-btn')?.addEventListener('click', handlers.onDeleteAccount);
+  container.querySelector('#replay-tour-btn')?.addEventListener('click', handlers.onReplayTour);
 
   container.querySelector('#edit-profile-name-btn')?.addEventListener('click', handlers.onEditName);
   container.querySelector('#settings-google-btn')?.addEventListener('click', handlers.onGoogleSignIn);
