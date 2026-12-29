@@ -1006,11 +1006,17 @@
 }
 
 /* Spotlight Tour Overlay */
+body.is-tour-active {
+  overscroll-behavior: none;
+}
+
 .tour-overlay {
   position: fixed;
   inset: 0;
   z-index: 90;
-  pointer-events: none;
+  pointer-events: auto;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .tour-scrim {
@@ -1019,7 +1025,7 @@
   background: rgba(15, 23, 42, 0.62);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  pointer-events: auto;
+  pointer-events: none;
   transition: clip-path 0.22s ease, -webkit-clip-path 0.22s ease;
 }
 
@@ -1033,6 +1039,16 @@
   box-shadow: 0 0 0 4px var(--primary-soft), var(--shadow-md);
   pointer-events: none;
   transition: left 0.22s ease, top 0.22s ease, width 0.22s ease, height 0.22s ease, border-radius 0.22s ease;
+}
+
+.tour-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 91;
+  background: transparent;
+  pointer-events: auto;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .tour-bubble {

@@ -5,6 +5,7 @@ import { i18n } from '../src/i18n/index.js';
 import { SettingsService } from '../src/services/settingsService.js';
 import { MemoryStorage } from '../src/storage/storagePort.js';
 import {
+  applyTourBackgroundLock,
   buildSpotlightClipPath,
   computeTourBubblePosition,
   createTourLauncher,
@@ -91,6 +92,7 @@ describe('SpotlightTour geometry, steps & per-user auto-start state', () => {
       const body = i18n.t(step.bodyKey);
       assert.ok(title && !title.includes(step.titleKey));
       assert.ok(body && !body.includes(step.bodyKey));
+      assert.equal(body.includes('اضغط هنا'), false);
       assert.ok(body.length <= 120);
     }
 
@@ -220,5 +222,39 @@ describe('SpotlightTour geometry, steps & per-user auto-start state', () => {
     } finally {
       delete globalThis.navigator;
     }
+  });
+
+  it('locks all background app elements with inert while tour is active and restores them on close', () => {
+    const classSet = new Set();
+    const appShell = { tagName: 'DIV', id: 'app-shell', inert: false, contains: () => false };
+    const fabBtn = { tagName: 'BUTTON', id: 'fab-add-btn', inert: false, contains: () => false };
+    const bottomNav = { tagName: 'NAV', id: 'bottom-nav', inert: false, contains: () => false };
+    const tourRoot = { tagName: 'DIV', id: 'tour-root', inert: false, contains: (n) => n === tourRoot };
+    const mainScript = { tagName: 'SCRIPT', inert: false, contains: () => false };
+
+    const mockDoc = {
+      body: {
+        children: [appShell, fabBtn, bottomNav, tourRoot, mainScript],
+        classList: {
+          add: (c) => classSet.add(c),
+          remove: (c) => classSet.delete(c),
+        },
+      },
+    };
+
+    const release = applyTourBackgroundLock(tourRoot, mockDoc);
+    assert.equal(appShell.inert, true);
+    assert.equal(fabBtn.inert, true);
+    assert.equal(bottomNav.inert, true);
+    assert.equal(tourRoot.inert, false);
+    assert.equal(mainScript.inert, false);
+    assert.ok(classSet.has('is-tour-active'));
+
+    // Closing tour restores everything immediately
+    release();
+    assert.equal(appShell.inert, false);
+    assert.equal(fabBtn.inert, false);
+    assert.equal(bottomNav.inert, false);
+    assert.equal(classSet.has('is-tour-active'), false);
   });
 });

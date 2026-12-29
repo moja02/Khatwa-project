@@ -207,6 +207,27 @@ export function createTourLauncher({
   };
 }
 
+export function applyTourBackgroundLock(tourContainer, doc = typeof document !== 'undefined' ? document : null) {
+  if (!doc?.body || !tourContainer) return () => {};
+
+  const savedStates = [];
+  for (const child of Array.from(doc.body.children || [])) {
+    if (child === tourContainer || child.contains?.(tourContainer)) continue;
+    const tag = String(child.tagName || '').toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+    savedStates.push({ el: child, prevInert: Boolean(child.inert) });
+    child.inert = true;
+  }
+  doc.body.classList?.add('is-tour-active');
+
+  return () => {
+    doc.body.classList?.remove('is-tour-active');
+    for (const { el, prevInert } of savedStates) {
+      el.inert = prevInert;
+    }
+  };
+}
+
 export function createSpotlightTour(container, handlers) {
   let active = false;
   let stepIndex = 0;
@@ -214,6 +235,10 @@ export function createSpotlightTour(container, handlers) {
   let renderToken = 0;
   let shownNotified = false;
   let keyDownHandler = null;
+  let pointerGuardHandler = null;
+  let scrollBlockHandler = null;
+  let focusInHandler = null;
+  let releaseBackgroundLock = null;
   let repositionHandler = null;
 
   let scrimEl = null;
@@ -274,6 +299,7 @@ export function createSpotlightTour(container, handlers) {
       <div class="tour-overlay" role="dialog" aria-modal="true" aria-labelledby="tour-step-title">
         <div class="tour-scrim" aria-hidden="true"></div>
         <div class="tour-spotlight-ring" aria-hidden="true"></div>
+        <div class="tour-shield" aria-hidden="true"></div>
         <div class="tour-bubble" dir="rtl">
           <span class="tour-bubble__arrow" aria-hidden="true"></span>
           <div class="tour-bubble__top">
@@ -359,9 +385,28 @@ export function createSpotlightTour(container, handlers) {
     ringEl = null;
     bubbleEl = null;
 
+    if (releaseBackgroundLock) {
+      releaseBackgroundLock();
+      releaseBackgroundLock = null;
+    }
     if (keyDownHandler) {
-      document.removeEventListener('keydown', keyDownHandler);
+      document.removeEventListener('keydown', keyDownHandler, true);
       keyDownHandler = null;
+    }
+    if (pointerGuardHandler) {
+      for (const evtName of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'contextmenu']) {
+        document.removeEventListener(evtName, pointerGuardHandler, true);
+      }
+      pointerGuardHandler = null;
+    }
+    if (scrollBlockHandler) {
+      window.removeEventListener('wheel', scrollBlockHandler, true);
+      window.removeEventListener('touchmove', scrollBlockHandler, true);
+      scrollBlockHandler = null;
+    }
+    if (focusInHandler) {
+      document.removeEventListener('focusin', focusInHandler, true);
+      focusInHandler = null;
     }
     if (repositionHandler) {
       window.removeEventListener('resize', repositionHandler);
@@ -385,22 +430,89 @@ export function createSpotlightTour(container, handlers) {
     returnView = currentView;
 
     container.hidden = false;
+    releaseBackgroundLock = applyTourBackgroundLock(container, document);
 
     repositionHandler = () => {
       if (active) requestAnimationFrame(updateGeometry);
     };
+
+    pointerGuardHandler = (e) => {
+      if (!active) return;
+      if (e.target?.closest?.('#tour-skip-btn, #tour-prev-btn, #tour-next-btn')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+    };
+
+    scrollBlockHandler = (e) => {
+      if (!active) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    focusInHandler = (e) => {
+      if (!active) return;
+      if (e.target?.closest?.('#tour-skip-btn, #tour-prev-btn, #tour-next-btn')) return;
+      e.stopPropagation();
+      const fallbackBtn =
+        container.querySelector('#tour-next-btn') || container.querySelector('#tour-skip-btn');
+      fallbackBtn?.focus({ preventScroll: true });
+    };
+
     keyDownHandler = (e) => {
       if (!active) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         close(true);
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusable = Array.from(
+          container.querySelectorAll('#tour-skip-btn, #tour-prev-btn:not(:disabled), #tour-next-btn')
+        );
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const currentIdx = focusable.indexOf(document.activeElement);
+        let nextIdx = 0;
+        if (e.shiftKey) {
+          nextIdx = currentIdx <= 0 ? focusable.length - 1 : currentIdx - 1;
+        } else {
+          nextIdx = currentIdx === -1 || currentIdx >= focusable.length - 1 ? 0 : currentIdx + 1;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        focusable[nextIdx]?.focus({ preventScroll: true });
+        return;
+      }
+
+      const isTourBtn = Boolean(
+        document.activeElement?.closest?.('#tour-skip-btn, #tour-prev-btn, #tour-next-btn')
+      );
+      if (
+        !isTourBtn ||
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(
+          e.key
+        )
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     };
 
     window.addEventListener('resize', repositionHandler);
     window.addEventListener('orientationchange', repositionHandler);
     window.addEventListener('scroll', repositionHandler, true);
-    document.addEventListener('keydown', keyDownHandler);
+    window.addEventListener('wheel', scrollBlockHandler, { passive: false, capture: true });
+    window.addEventListener('touchmove', scrollBlockHandler, { passive: false, capture: true });
+    for (const evtName of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'contextmenu']) {
+      document.addEventListener(evtName, pointerGuardHandler, true);
+    }
+    document.addEventListener('focusin', focusInHandler, true);
+    document.addEventListener('keydown', keyDownHandler, true);
 
     await goTo(0);
   }
