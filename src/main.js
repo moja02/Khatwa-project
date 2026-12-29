@@ -1,5 +1,6 @@
 import { THEME_MODES, VIEWS } from './config/constants.js';
 import { generateEventId } from './domain/event.js';
+import { buildMonthlyRecap, createRecapAlertCoordinator } from './domain/monthlyRecap.js';
 import { i18n } from './i18n/index.js';
 import { EventService } from './services/eventService.js';
 import { SettingsService } from './services/settingsService.js';
@@ -21,6 +22,7 @@ import { createCameraCaptureModal } from './ui/components/CameraCaptureModal.js'
 import { createConfirmDialog } from './ui/components/ConfirmDialog.js';
 import { createEventSheet } from './ui/components/EventSheet.js';
 import { renderHeader } from './ui/components/Header.js';
+import { createMonthlyRecapModal } from './ui/components/MonthlyRecapModal.js';
 import { createNamePromptModal } from './ui/components/NamePromptModal.js';
 import { createPhotoLightbox } from './ui/components/PhotoLightbox.js';
 import { createSearchFilterBar } from './ui/components/SearchFilterBar.js';
@@ -93,6 +95,7 @@ async function bootstrap() {
   const lightboxRoot = document.getElementById('lightbox-root');
   const confirmRoot = document.getElementById('confirm-root');
   const tourRoot = document.getElementById('tour-root');
+  const recapRoot = document.getElementById('recap-root');
   const toastRoot = document.getElementById('toast-root');
 
   fabBtn.innerHTML = ICONS.plus;
@@ -102,6 +105,7 @@ async function bootstrap() {
   const confirmDialog = createConfirmDialog(confirmRoot);
   const cameraModal = createCameraCaptureModal(cameraRoot);
   const lightbox = createPhotoLightbox(lightboxRoot, photoUrlStore, storage);
+  const recapModal = createMonthlyRecapModal(recapRoot, photoUrlStore);
   const markTourSeen = async () => {
     await settingsService.setTourCompleted(true);
     store.setState({ settings: settingsService.getSettings() });
@@ -114,7 +118,10 @@ async function bootstrap() {
       }
     },
     onShow: markTourSeen,
-    onComplete: markTourSeen,
+    onComplete: async () => {
+      await markTourSeen();
+      await maybeEvaluateRecapAlert();
+    },
   });
 
   const nameModal = createNamePromptModal(nameRoot, {
@@ -148,11 +155,13 @@ async function bootstrap() {
       guestPromptInFlight ||
       reconcileConfirmPending ||
       nameModal.isOpen() ||
+      recapModal.isOpen() ||
       !authRoot.hidden ||
       !sheetRoot.hidden ||
       !confirmRoot.hidden ||
       !cameraRoot.hidden ||
-      !lightboxRoot.hidden
+      !lightboxRoot.hidden ||
+      !recapRoot.hidden
     );
   }
 
@@ -164,8 +173,41 @@ async function bootstrap() {
     hasBlockingModalOpen,
   });
 
+  const recapAlertCoordinator = createRecapAlertCoordinator({
+    settingsService,
+    getState: () => store.getState(),
+    setRecapAlert: (alert, nextSettings) => {
+      const patch = { monthlyRecapAlert: alert };
+      if (nextSettings) patch.settings = nextSettings;
+      store.setState(patch);
+    },
+    isBlocked: () => spotlightTour.isOpen() || hasBlockingModalOpen(),
+    getToday: getTodayKey,
+  });
+
+  function openMonthlyRecap(year, monthIndex) {
+    const state = store.getState();
+    const recap = buildMonthlyRecap({
+      events: state.events,
+      year,
+      monthIndex,
+    });
+    if (!recap) {
+      toast.show({ message: i18n.t('recap.emptyBtnHint'), type: 'info' });
+      return false;
+    }
+    return recapModal.open(recap);
+  }
+
+  async function maybeEvaluateRecapAlert() {
+    await recapAlertCoordinator.evaluate(getTodayKey()).catch(() => null);
+  }
+
   async function maybeStartSpotlightTour() {
-    await tourLauncher.maybeStart().catch(() => false);
+    const started = await tourLauncher.maybeStart().catch(() => false);
+    if (!started) {
+      await maybeEvaluateRecapAlert();
+    }
   }
 
   async function syncScope(authStatus) {
@@ -174,8 +216,10 @@ async function bootstrap() {
     const ownerChanged = nextOwnerId !== activeOwnerId;
     if (ownerChanged) {
       photoUrlStore.revokeAll();
+      recapModal.close();
       activeOwnerId = nextOwnerId;
       tourLauncher.markLoadingScope();
+      recapAlertCoordinator.markLoadingScope();
     }
     eventService.setActiveUserId(nextOwnerId);
     if (ownerChanged) {
@@ -183,6 +227,7 @@ async function bootstrap() {
       applyThemeToDocument(scopedSettings.theme);
       store.setState({ settings: scopedSettings });
       tourLauncher.markScopeReady(authStatus);
+      recapAlertCoordinator.markScopeReady(authStatus);
     }
     return nextOwnerId;
   }
@@ -319,6 +364,7 @@ async function bootstrap() {
       if (evt.state === 'idle') {
         evt.result?.removedPhotoIds?.forEach((pid) => photoUrlStore.revoke(pid));
         await refreshAllState();
+        await maybeEvaluateRecapAlert();
       }
     } else if (evt.type === 'reconcile-confirmation-needed') {
       await promptReconcileConfirmation(evt);
@@ -510,6 +556,15 @@ async function bootstrap() {
         }
       },
       onExportBackup: handleExportBackup,
+      onOpenMonthlyRecapAlert: (alert) => {
+        store.setState({ monthlyRecapAlert: null });
+        if (alert) {
+          openMonthlyRecap(alert.year, alert.monthIndex);
+        }
+      },
+      onDismissMonthlyRecapAlert: () => {
+        store.setState({ monthlyRecapAlert: null });
+      },
       onDismissBackupReminder: async () => {
         await settingsService.snoozeBackupReminder();
         store.setState({
@@ -550,6 +605,7 @@ async function bootstrap() {
           onResetWeek: () =>
             store.setState({ weekStartKey: getWeekStartKey(getTodayKey()) }),
           onOpenDay: openDayDetails,
+          onOpenMonthRecap: (year, monthIndex) => openMonthlyRecap(year, monthIndex),
         });
         break;
 
@@ -570,6 +626,7 @@ async function bootstrap() {
             });
           },
           onOpenDay: openDayDetails,
+          onOpenMonthRecap: (year, monthIndex) => openMonthlyRecap(year, monthIndex),
         });
         break;
 
@@ -718,6 +775,7 @@ async function bootstrap() {
 
   // Mark session and settings ready BEFORE subscribing to live auth events so INITIAL_SESSION cannot race
   tourLauncher.markScopeReady(initialAuth);
+  recapAlertCoordinator.markScopeReady(initialAuth);
   await syncService.initAuthListener();
 
   if (initialAuth.authenticated) {

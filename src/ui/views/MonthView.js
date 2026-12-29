@@ -15,6 +15,11 @@ export function renderMonthView(container, state, eventService, photoUrlStore, h
     category: state.categoryFilter,
   });
 
+  const monthPrefix = `${year}-${String(monthIndex + 1).padStart(2, '0')}-`;
+  const rawMonthCount = (state.events || []).filter(
+    (e) => !e.deletedAt && typeof e.dateKey === 'string' && e.dateKey.startsWith(monthPrefix)
+  ).length;
+
   const weekdayHeaders = i18n.t('weekdays.saturdayOrderShort');
   const headersHtml = weekdayHeaders
     .map((label) => `<div class="heatmap__weekday">${label}</div>`)
@@ -102,13 +107,23 @@ export function renderMonthView(container, state, eventService, photoUrlStore, h
         </button>
         <div class="period-nav__center">
           <span class="period-nav__title">${i18n.formatMonthYear(year, monthIndex)}</span>
-          ${
-            !isCurrentMonth
-              ? `<div class="period-nav__sub-actions">
-                   <button type="button" class="link-pill" data-action="this-month">${i18n.t('monthView.thisMonth')}</button>
-                 </div>`
-              : ''
-          }
+          <div class="period-nav__sub-actions">
+            ${
+              !isCurrentMonth
+                ? `<button type="button" class="link-pill" data-action="this-month">${i18n.t('monthView.thisMonth')}</button>`
+                : ''
+            }
+            <button
+              type="button"
+              class="link-pill link-pill--accent recap-trigger-pill"
+              id="open-month-recap-btn"
+              data-action="open-recap"
+              ${rawMonthCount === 0 ? `disabled title="${i18n.t('recap.emptyBtnHint')}"` : ''}
+            >
+              <span class="recap-trigger-pill__icon">${ICONS.sparkles}</span>
+              <span>${i18n.t('recap.openBtn')}</span>
+            </button>
+          </div>
         </div>
         <button type="button" class="icon-btn" data-action="next-month" aria-label="${i18n.t('monthView.nextMonth')}">
           ${ICONS.chevronLeft}
@@ -151,6 +166,9 @@ export function renderMonthView(container, state, eventService, photoUrlStore, h
   container.querySelector('[data-action="prev-month"]')?.addEventListener('click', () => handlers.onShiftMonth(-1));
   container.querySelector('[data-action="next-month"]')?.addEventListener('click', () => handlers.onShiftMonth(1));
   container.querySelector('[data-action="this-month"]')?.addEventListener('click', () => handlers.onResetMonth());
+  container
+    .querySelector('[data-action="open-recap"]')
+    ?.addEventListener('click', () => handlers.onOpenMonthRecap?.(year, monthIndex));
 
   container.querySelectorAll('.heatmap__cell').forEach((cell) => {
     cell.addEventListener('click', () => {

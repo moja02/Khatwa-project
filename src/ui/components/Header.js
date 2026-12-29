@@ -47,6 +47,28 @@ export function renderHeader(container, state, handlers) {
     `
     : '';
 
+  const recapAlert = state.monthlyRecapAlert;
+  const recapAlertHtml = recapAlert
+    ? `
+      <div class="backup-reminder recap-alert" role="status">
+        <div class="backup-reminder__text">
+          <strong>${i18n.t('recap.alertTitle', {
+            month: i18n.formatMonthYear(recapAlert.year, recapAlert.monthIndex),
+          })}</strong>
+          <span>${i18n.t('recap.alertMessage', { count: recapAlert.totalCount })}</span>
+        </div>
+        <div class="backup-reminder__actions">
+          <button type="button" class="btn btn--sm btn--accent" data-action="recap-open">
+            ${i18n.t('recap.alertAction')}
+          </button>
+          <button type="button" class="btn btn--sm btn--ghost" data-action="recap-dismiss">
+            ${i18n.t('recap.alertDismiss')}
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+
   container.innerHTML = `
     <div class="app-header__inner">
       <div class="app-header__brand">
@@ -68,10 +90,20 @@ export function renderHeader(container, state, handlers) {
         <span>${cloudLabel}</span>
       </button>
     </div>
+    ${recapAlertHtml}
     ${reminderHtml}
   `;
 
   container.querySelector('[data-action="cloud-action"]')?.addEventListener('click', handlers.onCloudAction);
+
+  if (recapAlert) {
+    container
+      .querySelector('[data-action="recap-open"]')
+      ?.addEventListener('click', () => handlers.onOpenMonthlyRecapAlert?.(recapAlert));
+    container
+      .querySelector('[data-action="recap-dismiss"]')
+      ?.addEventListener('click', () => handlers.onDismissMonthlyRecapAlert?.());
+  }
 
   if (state.showBackupReminder) {
     container.querySelector('[data-action="reminder-export"]')?.addEventListener('click', handlers.onExportBackup);

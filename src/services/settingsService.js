@@ -11,6 +11,7 @@ const SETTINGS_KEYS = {
   BACKUP_REMINDER_SNOOZED_AT: 'backupReminderSnoozedAt',
   FIRST_USE_AT: 'firstUseAt',
   TOUR_COMPLETED: 'tourCompleted',
+  LAST_RECAP_NOTIFIED_MONTH: 'lastRecapNotifiedMonth',
 };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -26,6 +27,7 @@ export class SettingsService {
       backupReminderSnoozedAt: null,
       firstUseAt: null,
       tourCompleted: false,
+      lastRecapNotifiedMonth: null,
     };
   }
 
@@ -67,6 +69,7 @@ export class SettingsService {
     const lastBackupVal = saved[this.scopedKey(SETTINGS_KEYS.LAST_BACKUP_AT)];
     const snoozedVal = saved[this.scopedKey(SETTINGS_KEYS.BACKUP_REMINDER_SNOOZED_AT)];
     const tourCompletedVal = saved[this.scopedKey(SETTINGS_KEYS.TOUR_COMPLETED)];
+    const lastRecapMonthVal = saved[this.scopedKey(SETTINGS_KEYS.LAST_RECAP_NOTIFIED_MONTH)];
 
     this.cache = {
       theme: themeVal === THEME_MODES.DARK ? THEME_MODES.DARK : THEME_MODES.LIGHT,
@@ -75,6 +78,7 @@ export class SettingsService {
       backupReminderSnoozedAt: snoozedVal || null,
       firstUseAt: saved[firstUseKey],
       tourCompleted: Boolean(tourCompletedVal),
+      lastRecapNotifiedMonth: lastRecapMonthVal || null,
     };
 
     return { ...this.cache };
@@ -88,6 +92,13 @@ export class SettingsService {
     const next = Boolean(completed);
     this.cache.tourCompleted = next;
     await this.storage.setSetting(this.scopedKey(SETTINGS_KEYS.TOUR_COMPLETED), next);
+    return next;
+  }
+
+  async setRecapNotifiedMonth(monthKey) {
+    const next = monthKey || null;
+    this.cache.lastRecapNotifiedMonth = next;
+    await this.storage.setSetting(this.scopedKey(SETTINGS_KEYS.LAST_RECAP_NOTIFIED_MONTH), next);
     return next;
   }
 

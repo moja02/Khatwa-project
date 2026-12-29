@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khatwa-shell-v13';
+const CACHE_NAME = 'khatwa-shell-v14';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
 const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 
@@ -24,6 +24,7 @@ const PRECACHE_URLS = [
   './src/i18n/index.js',
   './src/i18n/locales/ar.js',
   './src/domain/event.js',
+  './src/domain/monthlyRecap.js',
   './src/storage/storagePort.js',
   './src/storage/indexedDbStorage.js',
   './src/storage/backupService.js',
@@ -38,6 +39,7 @@ const PRECACHE_URLS = [
   './src/ui/components/AuthModal.js',
   './src/ui/components/CameraCaptureModal.js',
   './src/ui/components/Header.js',
+  './src/ui/components/MonthlyRecapModal.js',
   './src/ui/components/NamePromptModal.js',
   './src/ui/components/PhotoLightbox.js',
   './src/ui/components/SearchFilterBar.js',
