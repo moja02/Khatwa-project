@@ -134,12 +134,41 @@ async function bootstrap() {
     return { authStatus, profileName };
   }
 
+  let reconcileConfirmPending = false;
+
+  async function promptReconcileConfirmation({ pendingDeleteCount, cloudEmpty }) {
+    if (reconcileConfirmPending) return;
+    reconcileConfirmPending = true;
+    try {
+      const confirmed = await confirmDialog.ask({
+        title: i18n.t('auth.reconcileConfirmTitle'),
+        message: cloudEmpty
+          ? i18n.t('auth.reconcileConfirmCloudEmpty', { count: pendingDeleteCount })
+          : i18n.t('auth.reconcileConfirmBulk', { count: pendingDeleteCount }),
+        confirmText: i18n.t('auth.reconcileConfirmOk'),
+        cancelText: i18n.t('confirm.cancel'),
+        danger: true,
+      });
+      if (!confirmed) return;
+
+      const res = await syncService.sync({ allowBulkPrune: true });
+      res.removedPhotoIds?.forEach((pid) => photoUrlStore.revoke(pid));
+      await refreshAllState();
+      toast.show({ message: i18n.t('toast.syncComplete'), type: 'success' });
+    } catch {
+      toast.show({ message: i18n.t('toast.syncError'), type: 'error' });
+    } finally {
+      reconcileConfirmPending = false;
+    }
+  }
+
   async function runProtectedSync({ showToastOnSuccess = false } = {}) {
     try {
       await syncService.requireAuthenticated();
-      await syncService.sync();
+      const res = await syncService.sync();
+      res.removedPhotoIds?.forEach((pid) => photoUrlStore.revoke(pid));
       await refreshAllState();
-      if (showToastOnSuccess) {
+      if (res.status === 'synced' && showToastOnSuccess) {
         toast.show({ message: i18n.t('toast.syncComplete'), type: 'success' });
       }
     } catch (err) {
@@ -170,9 +199,11 @@ async function bootstrap() {
     if (evt.type === 'sync') {
       store.setState({ syncState: evt.state === 'syncing' ? 'syncing' : 'idle' });
       if (evt.state === 'idle') {
-        const events = await eventService.getAllEvents();
-        store.setState({ events });
+        evt.result?.removedPhotoIds?.forEach((pid) => photoUrlStore.revoke(pid));
+        await refreshAllState();
       }
+    } else if (evt.type === 'reconcile-confirmation-needed') {
+      await promptReconcileConfirmation(evt);
     } else if (evt.type === 'auth') {
       const [authStatus, profileName] = await Promise.all([
         syncService.getAuthStatus(),

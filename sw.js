@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khatwa-shell-v8';
+const CACHE_NAME = 'khatwa-shell-v9';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
 const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 

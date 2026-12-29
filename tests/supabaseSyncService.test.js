@@ -5,13 +5,19 @@ import { EventService } from '../src/services/eventService.js';
 import { extractFirstName, SupabaseSyncService } from '../src/services/supabaseSyncService.js';
 import { MemoryStorage } from '../src/storage/storagePort.js';
 
-function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initialProfile = null } = {}) {
+function createMockSupabaseClient({
+  claims = null,
+  initialRemoteRows = [],
+  initialProfile = null,
+  failOnPageIndex = null,
+} = {}) {
   const remoteRows = new Map(initialRemoteRows.map((r) => [r.id, { ...r }]));
   let profileRow = initialProfile ? { ...initialProfile } : null;
   let currentClaims = claims;
   let lastUpserted = [];
   let lastOAuthCall = null;
   let deleteAccountCalled = false;
+  let selectCallCount = 0;
 
   const client = {
     auth: {
@@ -76,6 +82,8 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
         select() {
           let gtFilter = null;
           let isNullCol = null;
+          let rangeFrom = 0;
+          let rangeTo = 999; // Simulate PostgREST default 1000-row cap
           const chain = {
             order() {
               return chain;
@@ -88,7 +96,18 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
               if (val === null) isNullCol = col;
               return chain;
             },
+            range(from, to) {
+              rangeFrom = from;
+              rangeTo = Math.min(to, from + 999);
+              return chain;
+            },
             then(resolve) {
+              const callIdx = selectCallCount;
+              selectCallCount += 1;
+              if (failOnPageIndex !== null && callIdx === failOnPageIndex) {
+                resolve({ data: null, error: new Error('NETWORK_TIMEOUT_MID_FETCH') });
+                return;
+              }
               let data = Array.from(remoteRows.values());
               if (isNullCol) {
                 data = data.filter((r) => r[isNullCol] === null || r[isNullCol] === undefined);
@@ -96,7 +115,12 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
               if (gtFilter) {
                 data = data.filter((r) => r.updated_at > gtFilter);
               }
-              resolve({ data, error: null });
+              data.sort((a, b) =>
+                a.updated_at !== b.updated_at
+                  ? a.updated_at < b.updated_at ? -1 : 1
+                  : a.id < b.id ? -1 : 1
+              );
+              resolve({ data: data.slice(rangeFrom, rangeTo + 1), error: null });
             },
           };
           return chain;
@@ -117,6 +141,9 @@ function createMockSupabaseClient({ claims = null, initialRemoteRows = [], initi
     },
     _wasDeleteAccountCalled() {
       return deleteAccountCalled;
+    },
+    _getSelectCallCount() {
+      return selectCallCount;
     },
   };
 
@@ -384,5 +411,281 @@ describe('SupabaseSyncService (Auth Guard & Offline-First Sync)', () => {
     // Verify server remote rows: purged ones were NEVER resurrected/re-uploaded
     const remoteIds = mockClient._getRemoteRows().map((r) => r.id).sort();
     assert.deepEqual(remoteIds, [activeServerId, brandNewOfflineId].sort());
+  });
+
+  it('paginates >1000 events in batches during stale-offline reconcile without false deletions', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const day0Iso = '2026-11-01T10:00:00.000Z';
+    const day35Ms = new Date('2026-12-06T10:00:00.000Z').getTime();
+
+    const makeUuid = (n) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const totalRemote = 1250;
+    const remoteRows = [];
+    const localEvents = [];
+
+    for (let i = 1; i <= totalRemote; i++) {
+      const id = makeUuid(i);
+      const updated = `2026-11-01T10:00:${String(i % 60).padStart(2, '0')}.000Z`;
+      remoteRows.push({
+        id,
+        user_id: userId,
+        title: `حدث رقم ${i}`,
+        category: 'work',
+        amount: null,
+        date_key: '2026-11-01',
+        event_time: '09:00',
+        event_timestamp: 1793523600000 + i,
+        is_important: false,
+        version: 1,
+        deleted_at: null,
+        created_at: day0Iso,
+        updated_at: updated,
+      });
+      localEvents.push(
+        createEvent({
+          id,
+          userId,
+          title: `حدث رقم ${i}`,
+          category: 'work',
+          dateKey: '2026-11-01',
+          time: '09:00',
+          createdAt: day0Iso,
+          updatedAt: updated,
+          syncStatus: 'synced',
+          previouslySynced: true,
+        })
+      );
+    }
+
+    // Plus 1 event that really was deleted & purged on server
+    const trulyDeletedId = makeUuid(9999);
+    localEvents.push(
+      createEvent({
+        id: trulyDeletedId,
+        userId,
+        title: 'محذوف فعلاً',
+        dateKey: '2026-11-01',
+        time: '08:00',
+        createdAt: day0Iso,
+        updatedAt: day0Iso,
+        syncStatus: 'synced',
+        previouslySynced: true,
+      })
+    );
+
+    const storage = new MemoryStorage(localEvents, { [`supabase_last_sync_${userId}`]: day0Iso });
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      initialRemoteRows: remoteRows,
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    const res = await syncService.sync({ nowMs: day35Ms });
+
+    assert.equal(res.status, 'synced');
+    assert.equal(mockClient._getSelectCallCount(), 2); // 1000 + 250 = 2 paginated calls!
+    assert.equal(res.purgedCount, 1);
+    assert.equal((await storage.getAllEvents()).length, totalRemote);
+    assert.equal(await storage.getEvent(trulyDeletedId), null);
+  });
+
+  it('deletes ZERO local events if paginated fetch fails mid-way', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const day0Iso = '2026-11-01T10:00:00.000Z';
+    const day35Ms = new Date('2026-12-06T10:00:00.000Z').getTime();
+
+    const makeUuid = (n) => `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const remoteRows = [];
+    const localEvents = [];
+    for (let i = 1; i <= 1100; i++) {
+      const id = makeUuid(i);
+      remoteRows.push({
+        id,
+        user_id: userId,
+        title: `حدث ${i}`,
+        category: 'other',
+        amount: null,
+        date_key: '2026-11-01',
+        event_time: '09:00',
+        event_timestamp: 1793523600000 + i,
+        is_important: false,
+        version: 1,
+        deleted_at: null,
+        created_at: day0Iso,
+        updated_at: day0Iso,
+      });
+      localEvents.push(
+        createEvent({
+          id,
+          userId,
+          title: `حدث ${i}`,
+          dateKey: '2026-11-01',
+          time: '09:00',
+          createdAt: day0Iso,
+          updatedAt: day0Iso,
+          syncStatus: 'synced',
+          previouslySynced: true,
+        })
+      );
+    }
+
+    const storage = new MemoryStorage(localEvents, { [`supabase_last_sync_${userId}`]: day0Iso });
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      initialRemoteRows: remoteRows,
+      failOnPageIndex: 1, // Page 0 succeeds (1000 rows), Page 1 throws!
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    await assert.rejects(() => syncService.sync({ nowMs: day35Ms }), /NETWORK_TIMEOUT_MID_FETCH/);
+    assert.equal((await storage.getAllEvents()).length, 1100);
+  });
+
+  it('requires user confirmation when cloud returns empty or bulk prune is triggered, and cleans orphaned photos after confirm', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const day0Iso = '2026-11-01T10:00:00.000Z';
+    const day35Ms = new Date('2026-12-06T10:00:00.000Z').getTime();
+
+    const evt1 = createEvent({
+      id: '91111111-1111-4111-8111-111111111111',
+      userId,
+      title: 'حدث بصورة يتيمة',
+      photoId: 'photo-orphan',
+      dateKey: '2026-11-01',
+      time: '09:00',
+      createdAt: day0Iso,
+      updatedAt: day0Iso,
+      syncStatus: 'synced',
+      previouslySynced: true,
+    });
+    const evt2 = createEvent({
+      id: '92222222-2222-4222-8222-222222222222',
+      userId,
+      title: 'حدث بصورة مشتركة',
+      photoId: 'photo-shared',
+      dateKey: '2026-11-01',
+      time: '10:00',
+      createdAt: day0Iso,
+      updatedAt: day0Iso,
+      syncStatus: 'synced',
+      previouslySynced: true,
+    });
+    // Another brand-new offline event still referencing photo-shared
+    const evtNewUsingShared = createEvent({
+      id: '93333333-3333-4333-8333-333333333333',
+      userId,
+      title: 'حدث جديد يستخدم نفس الصورة',
+      photoId: 'photo-shared',
+      dateKey: '2026-12-05',
+      time: '12:00',
+      createdAt: '2026-12-05T12:00:00.000Z',
+      updatedAt: '2026-12-05T12:00:00.000Z',
+      syncStatus: 'pending',
+      previouslySynced: false,
+    });
+
+    const storage = new MemoryStorage(
+      [evt1, evt2, evtNewUsingShared],
+      { [`supabase_last_sync_${userId}`]: day0Iso },
+      [
+        { id: 'photo-orphan', sizeBytes: 500 },
+        { id: 'photo-shared', sizeBytes: 700 },
+      ]
+    );
+
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      initialRemoteRows: [], // Cloud returned EMPTY!
+    });
+
+    const eventsEmitted = [];
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    syncService.onChange((e) => eventsEmitted.push(e));
+
+    // Step 1: Without confirmation -> blocked, 0 events deleted, 0 photos deleted!
+    const firstRes = await syncService.sync({ nowMs: day35Ms });
+    assert.equal(firstRes.status, 'confirmation_required');
+    assert.equal(firstRes.cloudEmpty, true);
+    assert.equal(firstRes.pendingDeleteCount, 2);
+    assert.equal((await storage.getAllEvents()).length, 3);
+    assert.equal((await storage.getAllPhotos()).length, 2);
+    assert.ok(eventsEmitted.some((e) => e.type === 'reconcile-confirmation-needed'));
+
+    // Step 2: After user confirms -> prunes the 2 deleted events, removes ONLY photo-orphan, preserves photo-shared!
+    const confirmedRes = await syncService.sync({ nowMs: day35Ms, allowBulkPrune: true });
+    assert.equal(confirmedRes.status, 'synced');
+    assert.equal(confirmedRes.purgedCount, 2);
+    assert.deepEqual(confirmedRes.removedPhotoIds, ['photo-orphan']);
+    assert.equal(await storage.getPhoto('photo-orphan'), null);
+    assert.ok(await storage.getPhoto('photo-shared'));
+    assert.equal((await storage.getAllEvents()).length, 1);
+  });
+
+  it('requires user confirmation when non-empty cloud would prune >=10 local events', async () => {
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const day0Iso = '2026-11-01T10:00:00.000Z';
+    const day35Ms = new Date('2026-12-06T10:00:00.000Z').getTime();
+    const makeUuid = (n) => `cccccccc-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+    const activeRow = {
+      id: makeUuid(1),
+      user_id: userId,
+      title: 'حدث ما زال نشطاً',
+      category: 'work',
+      amount: null,
+      date_key: '2026-11-01',
+      event_time: '09:00',
+      event_timestamp: 1793523600000,
+      is_important: false,
+      version: 1,
+      deleted_at: null,
+      created_at: day0Iso,
+      updated_at: day0Iso,
+    };
+
+    const localEvents = [
+      createEvent({
+        id: activeRow.id,
+        userId,
+        title: activeRow.title,
+        category: 'work',
+        dateKey: '2026-11-01',
+        time: '09:00',
+        createdAt: day0Iso,
+        updatedAt: day0Iso,
+        syncStatus: 'synced',
+        previouslySynced: true,
+      }),
+    ];
+
+    for (let i = 2; i <= 13; i++) {
+      localEvents.push(
+        createEvent({
+          id: makeUuid(i),
+          userId,
+          title: `محذوف ${i}`,
+          dateKey: '2026-11-01',
+          time: '10:00',
+          createdAt: day0Iso,
+          updatedAt: day0Iso,
+          syncStatus: 'synced',
+          previouslySynced: true,
+        })
+      );
+    }
+
+    const storage = new MemoryStorage(localEvents, { [`supabase_last_sync_${userId}`]: day0Iso });
+    const mockClient = createMockSupabaseClient({
+      claims: { sub: userId, email: 'user@khatwa.app' },
+      initialRemoteRows: [activeRow],
+    });
+
+    const syncService = new SupabaseSyncService(storage, async () => mockClient);
+    const res = await syncService.sync({ nowMs: day35Ms });
+
+    assert.equal(res.status, 'confirmation_required');
+    assert.equal(res.cloudEmpty, false);
+    assert.equal(res.pendingDeleteCount, 12);
+    assert.equal((await storage.getAllEvents()).length, 13);
   });
 });

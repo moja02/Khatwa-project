@@ -7,6 +7,8 @@ const PROFILE_NAME_KEY_PREFIX = 'profile_name_';
 const PROFILE_PENDING_KEY_PREFIX = 'profile_pending_';
 export const TOMBSTONE_STALE_DAYS = 29;
 const TOMBSTONE_STALE_MS = TOMBSTONE_STALE_DAYS * 24 * 60 * 60 * 1000;
+export const SYNC_PAGE_SIZE = 1000;
+export const BULK_PRUNE_CONFIRM_THRESHOLD = 10;
 
 export function extractFirstName(fullName) {
   const clean = typeof fullName === 'string' ? fullName.trim() : '';
@@ -58,10 +60,16 @@ function fromDbRow(row, localExisting = null) {
 }
 
 export class SupabaseSyncService extends SyncPort {
-  constructor(storage, clientProvider = getSupabaseClient) {
+  constructor(
+    storage,
+    clientProvider = getSupabaseClient,
+    { pageSize = SYNC_PAGE_SIZE, bulkPruneThreshold = BULK_PRUNE_CONFIRM_THRESHOLD } = {}
+  ) {
     super();
     this.storage = storage;
     this.clientProvider = clientProvider;
+    this.pageSize = pageSize;
+    this.bulkPruneThreshold = bulkPruneThreshold;
     this.syncInFlight = null;
     this.debounceTimer = null;
     this.listeners = new Set();
@@ -288,7 +296,49 @@ export class SupabaseSyncService extends SyncPort {
     this.scheduleSync(600);
   }
 
-  async sync({ nowMs = Date.now() } = {}) {
+  async fetchAllPages(buildPageQuery) {
+    const allRows = [];
+    let offset = 0;
+
+    while (true) {
+      const from = offset;
+      const to = offset + this.pageSize - 1;
+      const { data, error } = await buildPageQuery(from, to);
+      if (error) throw error;
+      if (!Array.isArray(data)) {
+        throw new Error('INCOMPLETE_REMOTE_RESPONSE');
+      }
+      allRows.push(...data);
+      if (data.length < this.pageSize) {
+        break;
+      }
+      offset += this.pageSize;
+    }
+
+    return allRows;
+  }
+
+  async cleanupOrphanedPhotos(candidatePhotoIds) {
+    if (
+      !candidatePhotoIds?.size ||
+      typeof this.storage.getAllEvents !== 'function' ||
+      typeof this.storage.deletePhoto !== 'function'
+    ) {
+      return [];
+    }
+    const remainingEvents = await this.storage.getAllEvents();
+    const stillReferenced = new Set(remainingEvents.map((e) => e.photoId).filter(Boolean));
+    const removedPhotoIds = [];
+    for (const pid of candidatePhotoIds) {
+      if (!stillReferenced.has(pid)) {
+        await this.storage.deletePhoto(pid);
+        removedPhotoIds.push(pid);
+      }
+    }
+    return removedPhotoIds;
+  }
+
+  async sync({ nowMs = Date.now(), allowBulkPrune = false } = {}) {
     if (this.syncInFlight) return this.syncInFlight;
 
     this.syncInFlight = (async () => {
@@ -321,19 +371,23 @@ export class SupabaseSyncService extends SyncPort {
         let pulledCount = 0;
         let purgedCount = 0;
         let maxUpdatedAt = lastSyncAt || null;
+        const candidatePhotoIdsForCleanup = new Set();
 
         if (isStaleOffline) {
-          // Device was offline >= 29 days: pg_cron may have permanently purged old tombstones.
-          // Full active reconcile BEFORE pushing so deleted events are neither kept visible nor re-uploaded.
-          const { data: activeRows, error: activeErr } = await client
-            .from('events')
-            .select('*')
-            .is('deleted_at', null)
-            .order('updated_at', { ascending: true });
-          if (activeErr) throw activeErr;
+          // Device was offline >= 29 days: paginate ALL active remote rows BEFORE touching any local data.
+          const activeRows = await this.fetchAllPages((from, to) =>
+            client
+              .from('events')
+              .select('*')
+              .is('deleted_at', null)
+              .order('updated_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to)
+          );
 
-          const remoteActiveIds = new Set((activeRows || []).map((r) => r.id));
+          const remoteActiveIds = new Set(activeRows.map((r) => r.id));
           const localSnapshot = await this.storage.getAllEvents();
+          const toPrune = [];
 
           for (const evt of localSnapshot) {
             if (evt.userId !== userId) continue;
@@ -344,12 +398,42 @@ export class SupabaseSyncService extends SyncPort {
               (lastSyncAt && evt.createdAt <= lastSyncAt);
 
             if (knownToServer && !remoteActiveIds.has(evt.id)) {
-              await this.storage.deleteEvent(evt.id);
-              purgedCount += 1;
+              toPrune.push(evt);
             }
           }
 
-          for (const row of activeRows || []) {
+          const cloudEmpty = activeRows.length === 0;
+          const needsConfirm =
+            toPrune.length > 0 &&
+            !allowBulkPrune &&
+            (cloudEmpty || toPrune.length >= this.bulkPruneThreshold);
+
+          if (needsConfirm) {
+            const payload = {
+              status: 'confirmation_required',
+              pendingDeleteCount: toPrune.length,
+              cloudEmpty,
+              pushedCount: 0,
+              pulledCount: 0,
+              purgedCount: 0,
+              isStaleOffline: true,
+            };
+            this.emit({ type: 'sync', state: 'idle' });
+            this.emit({
+              type: 'reconcile-confirmation-needed',
+              pendingDeleteCount: toPrune.length,
+              cloudEmpty,
+            });
+            return payload;
+          }
+
+          for (const evt of toPrune) {
+            if (evt.photoId) candidatePhotoIdsForCleanup.add(evt.photoId);
+            await this.storage.deleteEvent(evt.id);
+            purgedCount += 1;
+          }
+
+          for (const row of activeRows) {
             if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
               maxUpdatedAt = row.updated_at;
             }
@@ -368,20 +452,22 @@ export class SupabaseSyncService extends SyncPort {
             }
           }
         } else {
-          // Normal incremental pull (< 29 days offline) before push
-          let query = client
-            .from('events')
-            .select('*')
-            .order('updated_at', { ascending: true });
+          // Normal incremental pull (< 29 days offline) in pages before push
+          const remoteRows = await this.fetchAllPages((from, to) => {
+            let q = client
+              .from('events')
+              .select('*')
+              .order('updated_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to);
 
-          if (lastSyncAt) {
-            query = query.gt('updated_at', lastSyncAt);
-          }
+            if (lastSyncAt) {
+              q = q.gt('updated_at', lastSyncAt);
+            }
+            return q;
+          });
 
-          const { data: remoteRows, error: pullErr } = await query;
-          if (pullErr) throw pullErr;
-
-          for (const row of remoteRows || []) {
+          for (const row of remoteRows) {
             if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
               maxUpdatedAt = row.updated_at;
             }
@@ -390,6 +476,7 @@ export class SupabaseSyncService extends SyncPort {
 
             if (row.deleted_at) {
               if (local && (local.syncStatus !== 'pending' || row.updated_at >= local.updatedAt)) {
+                if (local.photoId) candidatePhotoIdsForCleanup.add(local.photoId);
                 await this.storage.deleteEvent(row.id);
                 pulledCount += 1;
               }
@@ -410,6 +497,8 @@ export class SupabaseSyncService extends SyncPort {
             }
           }
         }
+
+        const removedPhotoIds = await this.cleanupOrphanedPhotos(candidatePhotoIdsForCleanup);
 
         // Push local pending/unclaimed/deleted records (stale deleted ones already pruned above)
         const allLocal = await this.storage.getAllEvents();
@@ -481,6 +570,7 @@ export class SupabaseSyncService extends SyncPort {
           pushedCount,
           pulledCount,
           purgedCount,
+          removedPhotoIds,
           isStaleOffline,
           syncedAt,
         };
