@@ -20,19 +20,19 @@ describe('PWA manifest, service worker & i18n integrity', () => {
     assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
 
     assert.ok(
-      manifest.icons.some((i) => i.src.endsWith('icon-192.png') && i.sizes === '192x192')
+      manifest.icons.some((i) => i.src.split('?')[0].endsWith('icon-192.png') && i.sizes === '192x192')
     );
     assert.ok(
-      manifest.icons.some((i) => i.src.endsWith('icon-512.png') && i.sizes === '512x512')
+      manifest.icons.some((i) => i.src.split('?')[0].endsWith('icon-512.png') && i.sizes === '512x512')
     );
     assert.ok(
       manifest.icons.some(
-        (i) => i.src.endsWith('icon-maskable-512.png') && i.purpose === 'maskable'
+        (i) => i.src.split('?')[0].endsWith('icon-maskable-512.png') && i.purpose === 'maskable'
       )
     );
 
     for (const icon of manifest.icons) {
-      const iconPath = path.resolve(rootDir, icon.src);
+      const iconPath = path.resolve(rootDir, icon.src.split('?')[0]);
       assert.ok(fs.existsSync(iconPath), `Missing manifest icon: ${icon.src}`);
     }
 
@@ -51,7 +51,7 @@ describe('PWA manifest, service worker & i18n integrity', () => {
 
     for (const entry of entries) {
       if (entry === './') continue;
-      const target = path.resolve(rootDir, entry);
+      const target = path.resolve(rootDir, entry.split('?')[0]);
       assert.ok(fs.existsSync(target), `Missing precached file: ${entry}`);
     }
   });

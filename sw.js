@@ -1,18 +1,18 @@
-const CACHE_NAME = 'khatwa-shell-v17';
+const CACHE_NAME = 'khatwa-shell-v18';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
 const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
-  './manifest.webmanifest',
-  './icons/logo.svg',
-  './icons/icon.svg',
-  './icons/favicon-32.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png',
+  './manifest.webmanifest?v=2',
+  './icons/logo.svg?v=2',
+  './icons/icon.svg?v=2',
+  './icons/favicon-32.png?v=2',
+  './icons/icon-192.png?v=2',
+  './icons/icon-512.png?v=2',
+  './icons/icon-maskable-512.png?v=2',
+  './icons/apple-touch-icon.png?v=2',
   './styles/tokens.css',
   './styles/base.css',
   './styles/components.css',
