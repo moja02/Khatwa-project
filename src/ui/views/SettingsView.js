@@ -176,14 +176,25 @@ export function renderSettingsView(container, state, handlers) {
       <section class="settings-card">
         <h2 class="settings-card__title">${i18n.t('settingsView.installTitle')}</h2>
         ${
-          state.installPromptEvent
-            ? `<button type="button" class="btn btn--accent btn--full" id="install-pwa-btn">
-                 ${ICONS.smartphone}
-                 <span>${i18n.t('settingsView.installBtn')}</span>
-               </button>`
-            : ''
+          typeof window !== 'undefined' &&
+          (window.matchMedia?.('(display-mode: standalone)').matches ||
+            window.navigator?.standalone === true)
+            ? `<div class="storage-status-box status-badge--ok">
+                 <span class="storage-status-box__icon">${ICONS.smartphone}</span>
+                 <span>${i18n.t('settingsView.installAlreadyInstalled')}</span>
+               </div>`
+            : `
+              ${
+                state.installPromptEvent
+                  ? `<button type="button" class="btn btn--accent btn--full" id="install-pwa-btn">
+                       ${ICONS.smartphone}
+                       <span>${i18n.t('settingsView.installBtn')}</span>
+                     </button>`
+                  : ''
+              }
+              <p class="settings-meta">${i18n.t('settingsView.installHint')}</p>
+            `
         }
-        <p class="settings-meta">${i18n.t('settingsView.installHint')}</p>
       </section>
 
       <section class="settings-card settings-card--danger">

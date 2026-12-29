@@ -73,6 +73,20 @@ async function registerServiceWorker() {
   }
 }
 
+let deferredInstallPrompt = null;
+let onInstallPromptUpdated = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  onInstallPromptUpdated?.(e);
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  onInstallPromptUpdated?.(null);
+});
+
 async function bootstrap() {
   const storage = new IndexedDbStorage();
   await storage.init();
@@ -82,6 +96,13 @@ async function bootstrap() {
   const eventService = new EventService(storage, syncService);
   const photoUrlStore = createPhotoUrlStore(storage);
   const store = createAppStore();
+
+  onInstallPromptUpdated = (promptEvt) => {
+    store.setState({ installPromptEvent: promptEvt });
+  };
+  if (deferredInstallPrompt) {
+    store.setState({ installPromptEvent: deferredInstallPrompt });
+  }
 
   const headerEl = document.getElementById('app-header');
   const searchBarEl = document.getElementById('search-filter-bar');
@@ -705,9 +726,13 @@ async function bootstrap() {
           onInstallPwa: async () => {
             const promptEvt = store.getState().installPromptEvent;
             if (!promptEvt) return;
-            promptEvt.prompt();
-            await promptEvt.userChoice;
-            store.setState({ installPromptEvent: null });
+            try {
+              await promptEvt.prompt();
+              await promptEvt.userChoice;
+            } finally {
+              deferredInstallPrompt = null;
+              store.setState({ installPromptEvent: null });
+            }
           },
           onReplayTour: () => {
             tourLauncher.replay().catch(() => {});
@@ -725,15 +750,6 @@ async function bootstrap() {
   store.subscribe(renderApp);
 
   fabBtn.addEventListener('click', () => openAddSheet());
-
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    store.setState({ installPromptEvent: e });
-  });
-
-  window.addEventListener('appinstalled', () => {
-    store.setState({ installPromptEvent: null });
-  });
 
   window.addEventListener('online', () => {
     syncService.initAuthListener().then(() => syncService.scheduleSync(300));
