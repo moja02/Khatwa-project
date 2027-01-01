@@ -1,8 +1,13 @@
 import { THEME_MODES, VIEWS } from './config/constants.js';
 import { generateEventId } from './domain/event.js';
-import { buildMonthlyRecap, createRecapAlertCoordinator } from './domain/monthlyRecap.js';
+import {
+  buildMonthlyRecap,
+  createRecapAlertCoordinator,
+  getPreviousMonthCursor,
+} from './domain/monthlyRecap.js';
 import { i18n } from './i18n/index.js';
 import { EventService } from './services/eventService.js';
+import { getPushEnvironment, PushService } from './services/pushService.js';
 import { SettingsService } from './services/settingsService.js';
 import { SupabaseSyncService } from './services/supabaseSyncService.js';
 import {
@@ -94,6 +99,7 @@ async function bootstrap() {
   const settingsService = new SettingsService(storage);
   const syncService = new SupabaseSyncService(storage);
   const eventService = new EventService(storage, syncService);
+  const pushService = new PushService(storage);
   const photoUrlStore = createPhotoUrlStore(storage);
   const store = createAppStore();
 
@@ -142,6 +148,7 @@ async function bootstrap() {
     onComplete: async () => {
       await markTourSeen();
       await maybeEvaluateRecapAlert();
+      await maybePromptEnablePush();
     },
   });
 
@@ -170,10 +177,12 @@ async function bootstrap() {
 
   let activeOwnerId = null;
   let guestPromptInFlight = false;
+  let pushPromptInFlight = false;
 
   function hasBlockingModalOpen() {
     return (
       guestPromptInFlight ||
+      pushPromptInFlight ||
       reconcileConfirmPending ||
       nameModal.isOpen() ||
       recapModal.isOpen() ||
@@ -184,6 +193,65 @@ async function bootstrap() {
       !lightboxRoot.hidden ||
       !recapRoot.hidden
     );
+  }
+
+  async function handleEnablePush() {
+    const auth = store.getState().authStatus;
+    const ownerId = auth?.authenticated && auth.userId ? auth.userId : null;
+    if (!ownerId) return false;
+
+    const res = await pushService.enableAllReminders(ownerId);
+    const pushEnv = getPushEnvironment();
+    const pushPrefs = res.prefs || (await pushService.getCachedPrefs(ownerId));
+    store.setState({ pushEnv, pushPrefs });
+
+    if (res.status === 'enabled') {
+      toast.show({ message: i18n.t('push.toastEnabled'), type: 'success' });
+      return true;
+    }
+    if (res.status === 'ios_install_required') {
+      toast.show({ message: i18n.t('push.iosInstallHint'), type: 'info', durationMs: 6500 });
+    } else if (res.status === 'denied') {
+      toast.show({ message: i18n.t('push.deniedHint'), type: 'info', durationMs: 6500 });
+    } else if (res.status === 'offline') {
+      toast.show({ message: i18n.t('push.toastOffline'), type: 'error' });
+    } else if (res.status === 'vapid_missing') {
+      toast.show({ message: i18n.t('push.toastVapidMissing'), type: 'error' });
+    } else if (res.status === 'error') {
+      toast.show({ message: i18n.t('toast.errorGeneric'), type: 'error' });
+    }
+    return false;
+  }
+
+  async function maybePromptEnablePush() {
+    const state = store.getState();
+    const auth = state.authStatus;
+    if (!auth?.authenticated || !auth.userId) return;
+    if (!state.settings?.tourCompleted) return;
+    if (pushPromptInFlight || spotlightTour.isOpen() || hasBlockingModalOpen()) return;
+    if (state.pushPrefs?.enabled) return;
+
+    const alreadyAnswered = await pushService.hasAnsweredPrompt(auth.userId);
+    if (alreadyAnswered) return;
+
+    pushPromptInFlight = true;
+    let wantsEnable = false;
+    try {
+      wantsEnable = await confirmDialog.ask({
+        title: i18n.t('push.promptTitle'),
+        message: i18n.t('push.promptMessage'),
+        confirmText: i18n.t('push.promptEnable'),
+        cancelText: i18n.t('push.promptLater'),
+        danger: false,
+      });
+      await pushService.markPromptAnswered(auth.userId);
+    } finally {
+      pushPromptInFlight = false;
+    }
+
+    if (wantsEnable) {
+      await handleEnablePush();
+    }
   }
 
   const tourLauncher = createTourLauncher({
@@ -228,14 +296,19 @@ async function bootstrap() {
     const started = await tourLauncher.maybeStart().catch(() => false);
     if (!started) {
       await maybeEvaluateRecapAlert();
+      await maybePromptEnablePush();
     }
   }
 
   async function syncScope(authStatus) {
+    const prevOwnerId = activeOwnerId;
     const nextOwnerId =
       authStatus?.authenticated && authStatus.userId ? authStatus.userId : null;
-    const ownerChanged = nextOwnerId !== activeOwnerId;
+    const ownerChanged = nextOwnerId !== prevOwnerId;
     if (ownerChanged) {
+      if (prevOwnerId && !nextOwnerId) {
+        await pushService.handleSignOut(prevOwnerId).catch(() => {});
+      }
       photoUrlStore.revokeAll();
       recapModal.close();
       activeOwnerId = nextOwnerId;
@@ -256,11 +329,12 @@ async function bootstrap() {
   async function refreshAllState() {
     const authStatus = await syncService.getAuthStatus();
     const ownerId = await syncScope(authStatus);
-    const [events, storageStatus, photosStats, profileName] = await Promise.all([
+    const [events, storageStatus, photosStats, profileName, pushPrefs] = await Promise.all([
       eventService.getAllEvents(ownerId),
       getStorageStatus(),
       storage.getPhotosStats(ownerId),
       syncService.getProfileName(),
+      pushService.loadAndSyncPreferences(ownerId),
     ]);
     const showBackupReminder = settingsService.shouldShowBackupReminder(events.length);
     store.setState({
@@ -269,6 +343,8 @@ async function bootstrap() {
       photosStats,
       authStatus,
       profileName,
+      pushPrefs,
+      pushEnv: getPushEnvironment(),
       showBackupReminder,
     });
     return { authStatus, profileName, ownerId };
@@ -412,8 +488,13 @@ async function bootstrap() {
       downloadBlobFile(filename, new Blob([zipBytes], { type: 'application/zip' }));
 
       await settingsService.recordBackupExported();
+      const exportedAtIso = new Date().toISOString();
+      if (ownerId) {
+        await pushService.recordBackupExported(ownerId, exportedAtIso);
+      }
       store.setState({
         settings: settingsService.getSettings(),
+        pushPrefs: ownerId ? await pushService.getCachedPrefs(ownerId) : store.getState().pushPrefs,
         showBackupReminder: false,
       });
       toast.show({ message: i18n.t('toast.exported'), type: 'success' });
@@ -675,6 +756,8 @@ async function bootstrap() {
           onOpenAuth: () => authModal.open('signin'),
           onSyncNow: () => runProtectedSync({ showToastOnSuccess: true }),
           onSignOut: async () => {
+            const prevId = state.authStatus?.authenticated ? state.authStatus.userId : null;
+            await pushService.handleSignOut(prevId);
             await syncService.signOut();
             await refreshAllState();
             toast.show({ message: i18n.t('toast.signedOut'), type: 'info' });
@@ -710,6 +793,44 @@ async function bootstrap() {
             const nextTheme = await settingsService.toggleTheme();
             applyThemeToDocument(nextTheme);
             store.setState({ settings: settingsService.getSettings() });
+          },
+          onTogglePushMaster: async () => {
+            const ownerId = state.authStatus?.authenticated ? state.authStatus.userId : null;
+            if (!ownerId) return;
+            if (state.pushPrefs?.enabled) {
+              const nextPrefs = await pushService.disableAllReminders(ownerId);
+              store.setState({ pushPrefs: nextPrefs, pushEnv: getPushEnvironment() });
+              toast.show({ message: i18n.t('push.toastDisabled'), type: 'info' });
+            } else {
+              await handleEnablePush();
+            }
+          },
+          onTogglePushItem: async (fieldKey) => {
+            const ownerId = state.authStatus?.authenticated ? state.authStatus.userId : null;
+            if (!ownerId || !state.pushPrefs?.enabled) return;
+            const nextVal = !Boolean(state.pushPrefs[fieldKey]);
+            const nextPrefs = await pushService.updatePreferencePatch(ownerId, { [fieldKey]: nextVal });
+            store.setState({ pushPrefs: nextPrefs });
+          },
+          onChangePushTime: async (timeKey, hhmm) => {
+            const ownerId = state.authStatus?.authenticated ? state.authStatus.userId : null;
+            if (!ownerId || !hhmm) return;
+            const nextPrefs = await pushService.updatePreferencePatch(ownerId, { [timeKey]: hhmm });
+            store.setState({ pushPrefs: nextPrefs });
+          },
+          onSendTestPush: async () => {
+            const ownerId = state.authStatus?.authenticated ? state.authStatus.userId : null;
+            if (!ownerId) return;
+            try {
+              const res = await pushService.sendTestPush(ownerId);
+              if (res?.sent > 0) {
+                toast.show({ message: i18n.t('push.toastTestSent'), type: 'success' });
+              } else {
+                toast.show({ message: i18n.t('push.toastTestError'), type: 'error' });
+              }
+            } catch {
+              toast.show({ message: i18n.t('push.toastTestError'), type: 'error' });
+            }
           },
           onExportBackup: handleExportBackup,
           onImportBackup: handleImportBackup,
@@ -753,6 +874,44 @@ async function bootstrap() {
 
   window.addEventListener('online', () => {
     syncService.initAuthListener().then(() => syncService.scheduleSync(300));
+    if (activeOwnerId) {
+      pushService
+        .loadAndSyncPreferences(activeOwnerId)
+        .then((pushPrefs) => store.setState({ pushPrefs, pushEnv: getPushEnvironment() }))
+        .catch(() => {});
+    }
+  });
+
+  function handlePushAction(action, monthKey = null) {
+    if (!action) return;
+    if (action === 'open_add') {
+      openAddSheet();
+    } else if (action === 'open_settings') {
+      store.setState({ activeView: VIEWS.SETTINGS });
+    } else if (action === 'open_recap') {
+      let targetYear;
+      let targetMonthIndex;
+      if (typeof monthKey === 'string' && /^\d{4}-\d{2}$/.test(monthKey)) {
+        const [y, m] = monthKey.split('-').map(Number);
+        targetYear = y;
+        targetMonthIndex = m - 1;
+      } else {
+        const prev = getPreviousMonthCursor(getTodayKey());
+        targetYear = prev.year;
+        targetMonthIndex = prev.monthIndex;
+      }
+      store.setState({
+        activeView: VIEWS.MONTH,
+        monthCursor: { year: targetYear, monthIndex: targetMonthIndex },
+      });
+      openMonthlyRecap(targetYear, targetMonthIndex);
+    }
+  }
+
+  navigator.serviceWorker?.addEventListener('message', (event) => {
+    if (event.data?.type === 'khatwa-push-action') {
+      handlePushAction(event.data.action, event.data.monthKey);
+    }
   });
 
   // Migrate legacy photo ownership safely, request persistent storage, and load session + scoped settings FIRST
@@ -772,11 +931,12 @@ async function bootstrap() {
   document.documentElement.dir = i18n.getDirection();
   applyThemeToDocument(loadedSettings.theme);
 
-  const [events, storageStatus, photosStats, profileName] = await Promise.all([
+  const [events, storageStatus, photosStats, profileName, initialPushPrefs] = await Promise.all([
     eventService.getAllEvents(initialOwnerId),
     getStorageStatus(),
     storage.getPhotosStats(initialOwnerId),
     syncService.getProfileName(),
+    pushService.loadAndSyncPreferences(initialOwnerId),
   ]);
 
   store.setState({
@@ -786,6 +946,8 @@ async function bootstrap() {
     photosStats,
     authStatus: initialAuth,
     profileName,
+    pushPrefs: initialPushPrefs,
+    pushEnv: getPushEnvironment(),
     showBackupReminder: settingsService.shouldShowBackupReminder(events.length),
   });
 
@@ -801,6 +963,21 @@ async function bootstrap() {
   }
 
   await maybeStartSpotlightTour();
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const pushActionParam = urlParams.get('push_action');
+  if (pushActionParam) {
+    const pushMonthParam = urlParams.get('month');
+    urlParams.delete('push_action');
+    urlParams.delete('month');
+    const cleanSearch = urlParams.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`
+    );
+    handlePushAction(pushActionParam, pushMonthParam);
+  }
 
   registerServiceWorker();
 }

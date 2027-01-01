@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khatwa-shell-v18';
+const CACHE_NAME = 'khatwa-shell-v19';
 const FONT_CACHE_NAME = 'khatwa-fonts-v1';
 const SDK_CACHE_NAME = 'khatwa-sdk-v1';
 
@@ -28,12 +28,14 @@ const PRECACHE_URLS = [
   './src/i18n/locales/ar.js',
   './src/domain/event.js',
   './src/domain/monthlyRecap.js',
+  './src/domain/pushSchedule.js',
   './src/storage/storagePort.js',
   './src/storage/indexedDbStorage.js',
   './src/storage/backupService.js',
   './src/services/syncPort.js',
   './src/services/settingsService.js',
   './src/services/eventService.js',
+  './src/services/pushService.js',
   './src/services/supabaseClient.js',
   './src/services/supabaseSyncService.js',
   './src/ui/icons.js',
@@ -147,4 +149,116 @@ self.addEventListener('fetch', (event) => {
       })
     );
   }
+});
+
+function readActivePushUserIdFromIdb() {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open('khatwa_db', 2);
+      req.onerror = () => resolve(null);
+      req.onupgradeneeded = () => {
+        // Do not alter schema from SW; close cleanly if uninitialized
+        resolve(null);
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('settings')) {
+            db.close();
+            resolve(null);
+            return;
+          }
+          const tx = db.transaction('settings', 'readonly');
+          const store = tx.objectStore('settings');
+          const getReq = store.get('khatwa_active_push_user_id');
+          getReq.onsuccess = () => {
+            const val = getReq.result ? getReq.result.value : null;
+            db.close();
+            resolve(val || null);
+          };
+          getReq.onerror = () => {
+            db.close();
+            resolve(null);
+          };
+        } catch {
+          resolve(null);
+        }
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      let data = {};
+      try {
+        data = event.data ? event.data.json() : {};
+      } catch {
+        data = { body: event.data ? event.data.text() : '' };
+      }
+
+      // Enforce device ownership isolation even if user signed out while offline
+      if (data.targetUserId) {
+        const activeUserId = await readActivePushUserIdFromIdb();
+        if (!activeUserId || activeUserId !== data.targetUserId) {
+          return;
+        }
+      }
+
+      const title = data.title || 'خطوة';
+      const options = {
+        body: data.body || '',
+        icon: './icons/icon-192.png?v=2',
+        badge: './icons/favicon-32.png?v=2',
+        dir: 'rtl',
+        lang: 'ar',
+        tag: data.tag || 'khatwa-reminder',
+        renotify: Boolean(data.type === 'test'),
+        data: {
+          action: data.action || 'open_add',
+          type: data.type || 'daily',
+          monthKey: data.monthKey || null,
+        },
+      };
+
+      await self.registration.showNotification(title, options);
+    })()
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const payload = event.notification.data || {};
+  const action = payload.action || 'open_add';
+  const monthKey = payload.monthKey || null;
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
+      const appBaseUrl = new URL('./index.html', self.location.href).href;
+      for (const client of windowClients) {
+        if (client.url.startsWith(self.location.origin)) {
+          await client.focus();
+          client.postMessage({
+            type: 'khatwa-push-action',
+            action,
+            monthKey,
+          });
+          return;
+        }
+      }
+
+      const params = new URLSearchParams();
+      params.set('push_action', action);
+      if (monthKey) params.set('month', monthKey);
+      await self.clients.openWindow(`${appBaseUrl}?${params.toString()}`);
+    })()
+  );
 });

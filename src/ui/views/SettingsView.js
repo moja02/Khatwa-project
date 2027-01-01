@@ -1,4 +1,5 @@
 import { APP_VERSION, THEME_MODES } from '../../config/constants.js';
+import { DEFAULT_PUSH_PREFS } from '../../domain/pushSchedule.js';
 import { i18n } from '../../i18n/index.js';
 import { escapeHtml, ICONS } from '../icons.js';
 
@@ -109,6 +110,8 @@ export function renderSettingsView(container, state, handlers) {
           </button>
         </div>
       </section>
+
+      ${renderPushSettingsSection(state, isAuthenticated)}
 
       <section class="settings-card" id="settings-backup-card">
         <h2 class="settings-card__title">${i18n.t('settingsView.dataTitle')}</h2>
@@ -228,6 +231,18 @@ export function renderSettingsView(container, state, handlers) {
   container.querySelector('#sync-now-btn')?.addEventListener('click', handlers.onSyncNow);
   container.querySelector('#sign-out-btn')?.addEventListener('click', handlers.onSignOut);
   container.querySelector('#theme-switch-btn')?.addEventListener('click', handlers.onToggleTheme);
+  container.querySelector('#push-master-switch')?.addEventListener('click', handlers.onTogglePushMaster);
+  container.querySelector('#send-test-push-btn')?.addEventListener('click', handlers.onSendTestPush);
+  container.querySelectorAll('[data-push-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      handlers.onTogglePushItem?.(btn.dataset.pushToggle);
+    });
+  });
+  container.querySelectorAll('[data-push-time]').forEach((input) => {
+    input.addEventListener('change', (e) => {
+      handlers.onChangePushTime?.(input.dataset.pushTime, e.target.value);
+    });
+  });
   container.querySelector('#export-backup-btn')?.addEventListener('click', handlers.onExportBackup);
   container.querySelector('#request-persist-btn')?.addEventListener('click', handlers.onRequestPersist);
   container.querySelector('#install-pwa-btn')?.addEventListener('click', handlers.onInstallPwa);
@@ -240,4 +255,113 @@ export function renderSettingsView(container, state, handlers) {
       importInput.value = '';
     }
   });
+}
+
+function renderPushSettingsSection(state, isAuthenticated) {
+  const pushEnv = state.pushEnv || { supported: false, needsIosHomeScreenInstall: false, permission: 'default' };
+  const prefs = state.pushPrefs || DEFAULT_PUSH_PREFS;
+  const masterOn = Boolean(isAuthenticated && prefs.enabled);
+
+  const items = [
+    { key: 'morning', enabledKey: 'morningEnabled', timeKey: 'morningTime', label: i18n.t('push.morningTitle') },
+    { key: 'afternoon', enabledKey: 'afternoonEnabled', timeKey: 'afternoonTime', label: i18n.t('push.afternoonTitle') },
+    { key: 'evening', enabledKey: 'eveningEnabled', timeKey: 'eveningTime', label: i18n.t('push.eveningTitle') },
+    { key: 'night', enabledKey: 'nightEnabled', timeKey: 'nightTime', label: i18n.t('push.nightTitle') },
+    { key: 'recap', enabledKey: 'recapEnabled', timeKey: 'recapTime', label: i18n.t('push.recapTitle') },
+    { key: 'backup', enabledKey: 'backupEnabled', timeKey: 'backupTime', label: i18n.t('push.backupTitle') },
+  ];
+
+  let statusNoteHtml = '';
+  if (!isAuthenticated) {
+    statusNoteHtml = `<p class="settings-meta">${i18n.t('push.signInRequired')}</p>`;
+  } else if (pushEnv.needsIosHomeScreenInstall) {
+    statusNoteHtml = `<div class="storage-status-box status-badge--warn"><span>${i18n.t('push.iosInstallHint')}</span></div>`;
+  } else if (!pushEnv.supported) {
+    statusNoteHtml = `<div class="storage-status-box status-badge--neutral"><span>${i18n.t('push.unsupportedHint')}</span></div>`;
+  } else if (pushEnv.permission === 'denied') {
+    statusNoteHtml = `<div class="storage-status-box status-badge--warn"><span>${i18n.t('push.deniedHint')}</span></div>`;
+  }
+
+  const rowsHtml = isAuthenticated
+    ? `
+      <div class="settings-row">
+        <div class="settings-row__info">
+          <span class="settings-row__icon">${ICONS.bell}</span>
+          <div>
+            <div class="settings-row__label">${i18n.t('push.masterLabel')}</div>
+            <div class="settings-row__desc">${i18n.t('push.masterDesc')}</div>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked="${masterOn ? 'true' : 'false'}"
+          aria-label="${i18n.t('push.masterLabel')}"
+          class="switch ${masterOn ? 'is-on' : ''}"
+          id="push-master-switch"
+        >
+          <span class="switch__thumb"></span>
+        </button>
+      </div>
+
+      ${statusNoteHtml}
+
+      <div class="push-list">
+        ${items
+          .map((item) => {
+            const on = Boolean(prefs[item.enabledKey]);
+            const timeVal = prefs[item.timeKey] || '12:00';
+            const rowDisabled = !masterOn;
+            return `
+              <div class="push-item ${rowDisabled ? 'is-disabled' : ''}">
+                <span class="push-item__label">${escapeHtml(item.label)}</span>
+                <div class="push-item__controls">
+                  <input
+                    type="time"
+                    class="push-time-input"
+                    data-push-time="${item.timeKey}"
+                    value="${escapeHtml(timeVal)}"
+                    aria-label="${escapeHtml(item.label)}"
+                    ${rowDisabled ? 'disabled' : ''}
+                  />
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked="${on ? 'true' : 'false'}"
+                    aria-label="${escapeHtml(item.label)}"
+                    class="switch switch--sm ${on ? 'is-on' : ''}"
+                    data-push-toggle="${item.enabledKey}"
+                    ${rowDisabled ? 'disabled' : ''}
+                  >
+                    <span class="switch__thumb"></span>
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+
+      <p class="settings-meta">${i18n.t('push.timezoneLabel')} <strong dir="ltr">${escapeHtml(prefs.timezone || 'UTC')}</strong></p>
+
+      ${
+        masterOn
+          ? `<button type="button" class="settings-action-btn" id="send-test-push-btn">
+               <span class="settings-action-btn__icon">${ICONS.bell}</span>
+               <span class="settings-action-btn__text">
+                 <strong>${i18n.t('push.testBtn')}</strong>
+                 <small>${i18n.t('push.testDesc')}</small>
+               </span>
+             </button>`
+          : ''
+      }
+    `
+    : statusNoteHtml;
+
+  return `
+    <section class="settings-card">
+      <h2 class="settings-card__title">${i18n.t('push.sectionTitle')}</h2>
+      ${rowsHtml}
+    </section>
+  `;
 }

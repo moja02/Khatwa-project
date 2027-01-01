@@ -40,6 +40,8 @@ export function createAppStore() {
     syncState: 'idle',
     showBackupReminder: false,
     monthlyRecapAlert: null,
+    pushPrefs: null,
+    pushEnv: null,
     installPromptEvent: null,
   };
 
