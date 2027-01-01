@@ -805,6 +805,7 @@
 .push-item__label {
   font-size: 0.85rem;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--text);
   min-width: 0;
 }
@@ -834,10 +835,6 @@
 .switch--sm .switch__thumb {
   width: 18px;
   height: 18px;
-}
-
-.switch--sm.is-on .switch__thumb {
-  transform: translateX(-16px);
 }
 
 .settings-row-buttons .btn {
